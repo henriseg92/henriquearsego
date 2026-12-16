@@ -14,7 +14,10 @@ export const BLOG_DESCRIPTION =
 
 const Blog = () => {
   useSeo({ title: BLOG_TITLE, description: BLOG_DESCRIPTION, path: "/blog" });
-  useEffect(() => window.scrollTo(0, 0), []);
+  // Com chaves: no Chrome atual scrollTo devolve uma Promise, e o React quebra se o efeito a retornar.
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, []);
 
   return (
     <div className="min-h-screen bg-background">

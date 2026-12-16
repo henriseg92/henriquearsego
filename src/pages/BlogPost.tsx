@@ -24,7 +24,10 @@ const BlogPost = () => {
     image: post?.cover,
     type: "article",
   });
-  useEffect(() => window.scrollTo(0, 0), [slug]);
+  // Com chaves: no Chrome atual scrollTo devolve uma Promise, e o React quebra se o efeito a retornar.
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [slug]);
 
   if (!post) return <NotFound />;
 
