@@ -17,6 +17,7 @@ const WhatsAppButton = () => {
       whileTap={{ scale: 0.95 }}
       className="fixed bottom-6 right-6 z-50 flex items-center gap-3 bg-[#25D366] text-white px-5 py-4 rounded-full shadow-xl hover:shadow-2xl transition-shadow duration-300"
       aria-label="Contato via WhatsApp"
+      data-section="botao-flutuante"
     >
       <MessageCircle className="w-6 h-6" />
       <span className="hidden sm:inline font-semibold">Fale Comigo</span>

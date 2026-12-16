@@ -71,3 +71,15 @@ Yes, you can!
 To connect a domain, navigate to Project > Settings > Domains and click Connect Domain.
 
 Read more here: [Setting up a custom domain](https://docs.lovable.dev/features/custom-domain#custom-domain)
+
+## Painel de acessos (/admin)
+
+Mostra visitas, cliques, scroll, origem e contatos. O próprio servidor do site (`server/`) recebe os dados e grava em SQLite. Não usa cookies para visitantes nem grava IP.
+
+**No EasyPanel**, antes de publicar:
+
+1. Em *Environment*, crie `ADMIN_PASSWORD` com uma senha longa.
+2. Em *Mounts*, adicione um volume com o caminho `/data`. Sem ele, os dados somem a cada deploy.
+3. Mantenha o domínio apontando para a porta 80 e uma única réplica.
+
+**No seu computador:** copie `.env.example` para `.env.local` e rode `npm run dev`. O painel fica em `http://localhost/admin` e os dados de teste em `data/dev.db`.
