@@ -98,7 +98,7 @@ test("criativos: lê os ativos, descarta conjunto encerrado e endereço que não
   ]);
 });
 
-test("criativos: separa os parados há 7 dias dos de ROAS abaixo de 7", () => {
+test("criativos: separa os parados há 7 dias dos de maior ROAS", () => {
   const db = openDb(":memory:");
   initPittol(db);
   const row = (id, date, cost, conversions = 0, value = 0) => ({ id, date: `2026-12-${date}`, cost, conversions, value });
@@ -108,21 +108,27 @@ test("criativos: separa os parados há 7 dias dos de ROAS abaixo de 7", () => {
     row("vendeu-ha-6", "10", 5, 1, 90), row("vendeu-ha-6", "16", 20),
     row("nunca-7", "10", 1), row("nunca-7", "16", 2),
     row("nunca-6", "11", 3),
-    row("roas-7", "16", 10, 1, 70),
+    row("roas-7", "16", 10, 3, 70),
+    row("roas-20", "15", 5, 2, 100), row("roas-20", "16", 5, 1, 100),
+    row("duas-vendas", "16", 0.1, 2, 200),
+    row("parou", "05", 1, 9, 900), row("parou", "16", 1),
     row("sem-veicular", "02", 50),
     row("pausado", "10", 50), row("pausado", "16", 50),
   ]);
-  saveActiveAds(db, ["vendeu-ha-7", "vendeu-ha-6", "nunca-7", "nunca-6", "roas-7", "sem-veicular"].map((id) => ({ id, name: id, campaign: "C", image: "", link: "" })));
-  const { noSales, lowRoas } = getReport(db, "7", NOW).creatives;
+  saveActiveAds(db, ["vendeu-ha-7", "vendeu-ha-6", "nunca-7", "nunca-6", "roas-7", "roas-20", "duas-vendas", "parou", "sem-veicular"].map((id) => ({ id, name: id, campaign: "C", image: "", link: "" })));
+  const { noSales, topRoas } = getReport(db, "7", NOW).creatives;
   assert.deepEqual(noSales.map((a) => [a.id, a.noSalesSince, a.daysWithoutSales, a.costWithoutSales]), [
     ["vendeu-ha-7", "2026-12-10", 7, 4],
     ["nunca-7", "2026-12-10", 7, 3],
+    ["parou", "2026-12-06", 11, 1],
   ]);
-  assert.deepEqual(lowRoas.map((a) => [a.id, a.cost, a.value]), [["vendeu-ha-6", 25, 90], ["nunca-6", 3, 0]]);
+  assert.deepEqual(topRoas.map((a) => [a.id, a.cost, a.value]), [["roas-20", 10, 200], ["roas-7", 10, 70]]);
+  // No mês, quem vendeu muito e parou continua só na lista de parados.
+  assert.ok(!getReport(db, "month", NOW).creatives.topRoas.some((a) => a.id === "parou"));
   // A lista de parados não depende do período; a de ROAS, sim.
   const yesterday = getReport(db, "1", NOW).creatives;
-  assert.equal(yesterday.noSales.length, 2);
-  assert.deepEqual(yesterday.lowRoas.map((a) => [a.id, a.cost]), [["vendeu-ha-6", 20]]);
+  assert.equal(yesterday.noSales.length, 3);
+  assert.deepEqual(yesterday.topRoas.map((a) => a.id), ["roas-7"]);
 });
 
 test("repete quando a API está ocupada e explica o erro definitivo", async () => {

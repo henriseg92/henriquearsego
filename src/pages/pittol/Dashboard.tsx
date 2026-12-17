@@ -311,7 +311,7 @@ const CreativeColumn = ({ title, hint, empty, ads, children }: {
   );
 };
 
-const Creatives = ({ noSales, lowRoas, current }: NonNullable<Report["creatives"]> & Pick<Report, "current">) => (
+const Creatives = ({ noSales, topRoas, current }: NonNullable<Report["creatives"]> & Pick<Report, "current">) => (
   <div className="grid items-start gap-4 lg:grid-cols-2">
     <CreativeColumn
       title="Criativos há 7 dias ou mais sem vendas"
@@ -329,10 +329,10 @@ const Creatives = ({ noSales, lowRoas, current }: NonNullable<Report["creatives"
       )}
     </CreativeColumn>
     <CreativeColumn
-      title="Criativos com ROAS abaixo de 7"
-      hint="Ativos no Meta, com os resultados do período escolhido. Os que já estão na lista de sem vendas não se repetem. Do maior investimento para o menor."
-      empty="Nenhum outro criativo ativo ficou com ROAS abaixo de 7 neste período."
-      ads={lowRoas}
+      title="Criativos com maior ROAS"
+      hint="Ativos no Meta e com 3 compras ou mais no período escolhido: com menos, o ROAS engana. Quem está na lista de sem vendas não entra. Do maior ROAS para o menor."
+      empty="Nenhum criativo ativo teve 3 compras ou mais neste período."
+      ads={topRoas}
     >
       {(ad) => (
         <CreativeCard

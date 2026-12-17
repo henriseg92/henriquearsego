@@ -61,7 +61,7 @@ export type Report = {
   before: Totals;
   series: Day[];
   campaigns: Campaign[];
-  creatives: { noSales: Creative[]; lowRoas: Creative[] } | null;
+  creatives: { noSales: Creative[]; topRoas: Creative[] } | null;
   traffic: { name: string; sessions: number; purchases: number; revenue: number }[];
   payments: { name: string; orders: number; revenue: number }[];
   syncing: boolean;

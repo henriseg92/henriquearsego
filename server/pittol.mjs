@@ -14,7 +14,7 @@ const GOOGLE_ADS_API = "https://googleads.googleapis.com/v26";
 const META_API = "https://graph.facebook.com/v27.0";
 
 const NO_SALES_DAYS = 7;
-const LOW_ROAS = 7;
+const TOP_ROAS_MIN_SALES = 3; // Com uma venda e centavos de gasto, o ROAS passa de 1.000x e não diz nada.
 
 export const SOURCES = ["vtex", "google", "meta", "creatives", "ga4"];
 export const RANGES = new Set(["1", "7", "30", "month", "90"]);
@@ -521,7 +521,7 @@ export function getReport(db, range, now = Date.now()) {
     payments.set(r.payment, p);
   }
 
-  /** Anúncios do Meta ativos e com gasto nos últimos 7 dias: os que pararam de vender e os de retorno baixo no período. */
+  /** Anúncios do Meta ativos e com gasto nos últimos 7 dias: os que pararam de vender e, dos demais, os de maior ROAS no período. */
   const creatives = () => {
     if (!covers("creatives", current)) return null;
     const week = addDays(current.to, 1 - NO_SALES_DAYS);
@@ -546,7 +546,9 @@ export function getReport(db, range, now = Date.now()) {
     const stopped = (ad) => ad.daysWithoutSales >= NO_SALES_DAYS;
     return {
       noSales: rows.filter(stopped).sort((a, b) => b.costWithoutSales - a.costWithoutSales),
-      lowRoas: rows.filter((ad) => !stopped(ad) && ad.cost > 0 && ad.value / ad.cost < LOW_ROAS).sort((a, b) => b.cost - a.cost),
+      topRoas: rows
+        .filter((ad) => !stopped(ad) && ad.cost > 0 && ad.conversions >= TOP_ROAS_MIN_SALES)
+        .sort((a, b) => b.value / b.cost - a.value / a.cost),
     };
   };
 
