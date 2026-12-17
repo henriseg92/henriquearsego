@@ -25,6 +25,7 @@ export type Totals = {
 export type Day = {
   date: string;
   revenue: number | null;
+  revenueLastYear: number | null;
   orders: number | null;
   google: number | null;
   meta: number | null;
@@ -59,6 +60,8 @@ export type Report = {
   previous: Period;
   totals: Totals;
   before: Totals;
+  /** Receita nas mesmas datas do ano anterior; nula enquanto faltar algum dia. */
+  lastYear: Period & { revenue: number | null };
   series: Day[];
   campaigns: Campaign[];
   creatives: { noSales: Creative[]; topRoas: Creative[] } | null;

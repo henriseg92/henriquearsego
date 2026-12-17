@@ -86,7 +86,7 @@ Mostra visitas, cliques, scroll, origem e contatos. O próprio servidor do site 
 
 ## Resultados da Pittol (/dashboard/pittol)
 
-Todo dia, depois das 6h de Brasília, o servidor busca os dados até ontem na VTEX, no Google Ads, no Meta Ads e no GA4 e grava em SQLite, no mesmo volume `/data`. A primeira busca traz 180 dias; as seguintes refazem os últimos 14, porque pedidos são cancelados e conversões são atribuídas depois. Se uma fonte falhar, as outras seguem e ela tenta de novo em uma hora.
+Todo dia, depois das 6h de Brasília, o servidor busca os dados até ontem na VTEX, no Google Ads, no Meta Ads e no GA4 e grava em SQLite, no mesmo volume `/data`. A primeira busca traz 180 dias (da VTEX, 460, para comparar a receita com as mesmas datas do ano anterior); as seguintes refazem os últimos 14, porque pedidos são cancelados e conversões são atribuídas depois. Se uma fonte falhar, as outras seguem e ela tenta de novo em uma hora.
 
 Os criativos do Meta vêm por anúncio, com 90 dias na primeira busca. Entram só os ativos que gastaram nos últimos 7 dias: os que estão há 7 dias ou mais sem vendas e, dos demais, os de maior ROAS no período escolhido, com 3 compras ou mais. As imagens são carregadas do Meta, e o endereço delas é renovado a cada coleta.
 

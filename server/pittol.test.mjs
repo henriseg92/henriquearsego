@@ -198,6 +198,54 @@ test("primeira coleta busca 180 dias; as seguintes refazem 14 e uma falha preser
   assert.equal(sources.find((s) => s.id === "vtex").configured, false);
 });
 
+test("VTEX: completa o ano anterior de trás para a frente e retoma de onde parou", async () => {
+  const db = openDb(":memory:");
+  let broken = true;
+  const ranges = [];
+  const collectors = {
+    async vtex(from, to) {
+      if (broken && from < "2026-05-01") throw new Error("fora do ar");
+      ranges.push([from, to]);
+      return [{ date: to, status: "invoiced", payment: "Pix", orders: 1, items: 1, cents: 100 }];
+    },
+  };
+  const env = { PITTOL_VTEX_ACCOUNT: "a", PITTOL_VTEX_APP_KEY: "b", PITTOL_VTEX_APP_TOKEN: "c" };
+  const service = createPittol({ db, env, collectors, clock: () => NOW, log: quiet });
+  const vtex = () => service.report("7").sources.find((s) => s.id === "vtex");
+  await service.sync();
+  assert.deepEqual([vtex().since, vtex().through, vtex().error], ["2026-05-21", "2026-12-16", "fora do ar"]);
+  assert.notEqual(service.report("7").totals.vtex, null);
+  assert.equal(service.report("90").lastYear.revenue, null);
+
+  broken = false;
+  ranges.length = 0;
+  await service.sync();
+  assert.deepEqual(ranges.slice(0, 2), [["2026-12-03", "2026-12-16"], ["2026-04-21", "2026-05-20"]]);
+  assert.deepEqual([vtex().since, vtex().error], ["2025-09-13", null]);
+  assert.notEqual(service.report("90").lastYear.revenue, null);
+  ranges.length = 0;
+  await service.sync();
+  assert.equal(ranges.length, 1);
+});
+
+test("receita do ano anterior usa as mesmas datas", () => {
+  const db = openDb(":memory:");
+  initPittol(db);
+  const row = (date, status, cents) => ({ date, status, payment: "Pix", orders: 1, items: 1, cents });
+  saveRange(db, "vtex", "2025-12-10", "2026-12-16", [
+    row("2025-12-10", "invoiced", 5_000),
+    row("2025-12-10", "canceled", 900),
+    row("2025-12-17", "invoiced", 700),
+    row("2026-12-10", "invoiced", 8_000),
+  ]);
+  const r = getReport(db, "7", NOW);
+  assert.deepEqual(r.lastYear, { from: "2025-12-10", to: "2025-12-16", revenue: 50 });
+  assert.deepEqual(r.series.map((d) => d.revenueLastYear), [50, 0, 0, 0, 0, 0, 0]);
+  assert.equal(getReport(db, "30", NOW).lastYear.revenue, null);
+  // 29/2 não existe no ano anterior: vale o dia 28.
+  assert.equal(getReport(db, "1", Date.parse("2028-03-01T15:00:00Z")).lastYear.from, "2027-02-28");
+});
+
 test("resumo separa pedidos aprovados, pendentes e cancelados", () => {
   const db = openDb(":memory:");
   initPittol(db);
@@ -218,7 +266,7 @@ test("resumo separa pedidos aprovados, pendentes e cancelados", () => {
   assert.equal(r.totals.google.cost, 12);
   assert.equal(r.before.google, null);
   assert.equal(r.series.length, 7);
-  assert.deepEqual(r.series[0], { date: "2026-12-10", revenue: 200, orders: 2, google: 5, meta: null, sessions: null });
+  assert.deepEqual(r.series[0], { date: "2026-12-10", revenue: 200, revenueLastYear: null, orders: 2, google: 5, meta: null, sessions: null });
   assert.equal(r.campaigns[0].name, "Nome novo");
   assert.equal(orderGroup("ready-for-handling"), "approved");
 });

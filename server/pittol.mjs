@@ -6,6 +6,7 @@ const TZ_OFFSET = -3 * 3_600_000; // Brasília, sem horário de verão.
 const SYNC_HOUR = 6;
 const BACKFILL_DAYS = 180; // Cobre o período de 90 dias e o anterior a ele.
 const CREATIVES_BACKFILL_DAYS = 90; // Por anúncio são muito mais linhas, e a tela não compara com o período anterior.
+const VTEX_HISTORY_DAYS = 460; // 90 dias e os mesmos dias do ano anterior, com alguma folga.
 const RESYNC_DAYS = 14; // Pedidos são cancelados e conversões são atribuídas dias depois.
 const CHUNK_DAYS = 30;
 const RETRY_MS = 3_600_000;
@@ -65,6 +66,8 @@ export function trafficChannel({ channel, source, medium, campaignId }) {
 export const localDate = (time) => new Date(time + TZ_OFFSET).toISOString().slice(0, 10);
 const addDays = (date, n) => new Date(Date.parse(date) + n * DAY).toISOString().slice(0, 10);
 const daysBetween = (from, to) => Math.round((Date.parse(to) - Date.parse(from)) / DAY) + 1;
+/** A mesma data um ano antes; 29/2 vira 28/2. */
+const yearBefore = (date) => (date.endsWith("-02-29") ? `${date.slice(0, 8)}28` : date).replace(/^\d{4}/, (year) => year - 1);
 const eachDay = (from, to) => Array.from({ length: daysBetween(from, to) }, (_, i) => addDays(from, i));
 
 /** Só dias completos: todo período termina ontem. */
@@ -501,13 +504,22 @@ export function getReport(db, range, now = Date.now()) {
 
   const byDate = new Map(eachDay(current.from, current.to).map((date) => {
     const has = (source, empty) => (covers(source, { from: date, to: date }) ? empty : null);
-    return [date, { date, revenue: has("vtex", 0), orders: has("vtex", 0), google: has("google", 0), meta: has("meta", 0), sessions: has("ga4", 0) }];
+    const revenueLastYear = covers("vtex", { from: yearBefore(date), to: yearBefore(date) }) ? 0 : null;
+    return [date, { date, revenue: has("vtex", 0), revenueLastYear, orders: has("vtex", 0), google: has("google", 0), meta: has("meta", 0), sessions: has("ga4", 0) }];
   }));
   for (const r of all(`SELECT date, status, sum(orders) orders, sum(cents) cents FROM pittol_vtex WHERE ${when} GROUP BY date, status`, current)) {
     if (orderGroup(r.status) !== "approved") continue;
     const day = byDate.get(r.date);
     day.revenue += r.cents / 100;
     day.orders += r.orders;
+  }
+  const lastYear = { from: yearBefore(current.from), to: yearBefore(current.to) };
+  const revenueLastYear = new Map();
+  for (const r of all(`SELECT date, status, sum(cents) cents FROM pittol_vtex WHERE ${when} GROUP BY date, status`, lastYear)) {
+    if (orderGroup(r.status) === "approved") revenueLastYear.set(r.date, (revenueLastYear.get(r.date) ?? 0) + r.cents / 100);
+  }
+  for (const day of byDate.values()) {
+    if (day.revenueLastYear !== null) day.revenueLastYear = revenueLastYear.get(yearBefore(day.date)) ?? 0;
   }
   for (const r of all(`SELECT date, channel, sum(cost) cost FROM pittol_ads WHERE ${when} GROUP BY date, channel`, current)) byDate.get(r.date)[r.channel] = r.cost;
   for (const r of all(`SELECT date, sum(sessions) sessions FROM pittol_traffic WHERE ${when} GROUP BY date`, current)) byDate.get(r.date).sessions = r.sessions;
@@ -558,6 +570,7 @@ export function getReport(db, range, now = Date.now()) {
     creatives: creatives(),
     totals: totals(current),
     before: totals(previous),
+    lastYear: { ...lastYear, revenue: totals(lastYear).vtex?.revenue ?? null },
     series: [...byDate.values()],
     // O nome vem do dia mais recente: em SQLite, as colunas soltas acompanham o max().
     campaigns: all(`
@@ -590,6 +603,10 @@ export function createPittol({ db, env = process.env, collectors = createCollect
   const filled = cleanEnv(env);
   const configured = (source) => REQUIRED[source].every((name) => filled[name]);
 
+  /** Só a VTEX guarda o ano anterior, para comparar a receita. */
+  const historyStart = () => addDays(localDate(clock()), -VTEX_HISTORY_DAYS);
+  const lacksHistory = (source) => source === "vtex" && state(source)?.since > historyStart();
+
   async function collect(source) {
     const yesterday = addDays(localDate(clock()), -1);
     mark(source, { last_try: clock() });
@@ -604,6 +621,13 @@ export function createPittol({ db, env = process.env, collectors = createCollect
         from = addDays(to, 1);
       }
       mark(source, { last_ok: clock(), error: null });
+      // De trás para a frente: os dias guardados continuam sem buracos se a busca parar no meio.
+      while (lacksHistory(source)) {
+        const to = addDays(state(source).since, -1);
+        const start = addDays(to, 1 - CHUNK_DAYS);
+        from = start > historyStart() ? start : historyStart();
+        saveRange(db, source, from, to, await collectors[source](from, to));
+      }
       log.log(`Pittol: ${source} atualizado até ${yesterday}.`);
     } catch (error) {
       mark(source, { error: error.message });
@@ -627,7 +651,7 @@ export function createPittol({ db, env = process.env, collectors = createCollect
     const today = localDate(now);
     const syncTime = Date.parse(today) - TZ_OFFSET + SYNC_HOUR * 3_600_000;
     const s = state(source);
-    if (!s?.through) return true;
+    if (!s?.through || lacksHistory(source)) return true;
     const lastDue = now >= syncTime ? syncTime : syncTime - DAY;
     return (s.last_ok ?? 0) < lastDue;
   };

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ArrowDown, ArrowUp, RefreshCw } from "lucide-react";
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { BarRow, Empty, Panel, Segmented, Table } from "@/components/painel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -56,6 +56,7 @@ const times = format({ minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const roas = (n: number | null) => (n === null ? "–" : `${times(n)}x`);
 
 const day = (date: string) => `${date.slice(8)}/${date.slice(5, 7)}`;
+const fullDay = (date: string) => `${day(date)}/${date.slice(0, 4)}`;
 const period = ({ from, to }: { from: string; to: string }) => (from === to ? day(from) : `${day(from)} a ${day(to)}`);
 const ratio = (a: number | null | undefined, b: number | null | undefined) =>
   a === null || a === undefined || !b ? null : a / b;
@@ -94,8 +95,8 @@ const Change = ({ now, before, tone }: { now: number | null; before: number | nu
   );
 };
 
-const Stat = (props: { label: string; value: string; now: number | null; before: number | null; tone?: Tone; missing: SourceId[] }) => (
-  <div className="min-w-0 rounded-xl border border-border/70 bg-card p-4 sm:p-5">
+const Stat = (props: { label: string; value: string; now: number | null; before: number | null; tone?: Tone; missing: SourceId[]; className?: string }) => (
+  <div className={cn("min-w-0 rounded-xl border border-border/70 bg-card p-4 sm:p-5 lg:col-span-3", props.className)}>
     <p className="text-sm text-muted-foreground">{props.label}</p>
     <p className="mt-1 text-xl font-semibold sm:text-2xl">{props.value}</p>
     <p className="mt-2 flex items-center gap-1 text-xs text-muted-foreground">
@@ -114,20 +115,128 @@ const Stats = ({ totals, before }: { totals: Totals; before: Totals }) => {
   const missing = (...ids: SourceId[]) => ids.filter((id) => !totals[id]);
   const stat = (key: keyof typeof now) => ({ now: now[key], before: past[key] });
   return (
-    <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-      <Stat label="Receita na loja" value={money(now.revenue)} {...stat("revenue")} missing={missing("vtex")} />
+    <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-12">
       <Stat label="Pedidos aprovados" value={integer(now.orders)} {...stat("orders")} missing={missing("vtex")} />
       <Stat label="Investimento em anúncios" value={money(now.cost)} {...stat("cost")} tone="neutral" missing={missing("google", "meta")} />
       <Stat label="Receita ÷ investimento" value={roas(now.roas)} {...stat("roas")} missing={missing("vtex", "google", "meta")} />
       <Stat label="Ticket médio" value={cents(now.ticket)} {...stat("ticket")} missing={missing("vtex")} />
-      <Stat label="Investimento por pedido" value={cents(now.cpa)} {...stat("cpa")} tone="up-bad" missing={missing("vtex", "google", "meta")} />
-      <Stat label="Sessões no site" value={integer(now.sessions)} {...stat("sessions")} missing={missing("ga4")} />
-      <Stat label="Sessões que viram pedido" value={percent(now.conversion)} {...stat("conversion")} missing={missing("vtex", "ga4")} />
+      <Stat className="lg:col-span-4" label="Investimento por pedido" value={cents(now.cpa)} {...stat("cpa")} tone="up-bad" missing={missing("vtex", "google", "meta")} />
+      <Stat className="lg:col-span-4" label="Sessões no site" value={integer(now.sessions)} {...stat("sessions")} missing={missing("ga4")} />
+      <Stat className="col-span-2 lg:col-span-4" label="Sessões que viram pedido" value={percent(now.conversion)} {...stat("conversion")} missing={missing("vtex", "ga4")} />
     </div>
   );
 };
 
-type Series = { key: "revenue" | Channel; name: string; color: string };
+const AXIS_TICK = { fill: "hsl(var(--muted-foreground))", fontSize: 12 };
+const dateAxis = { dataKey: "date", tickFormatter: day, tickLine: false, axisLine: false, minTickGap: 24, tick: AXIS_TICK };
+const valueAxis = { tickFormatter: compact, tickCount: 4, tickLine: false, axisLine: false, width: 56, tick: AXIS_TICK };
+const REVENUE_LINES = [
+  { key: "revenue", name: "Neste período", color: "hsl(var(--accent))" },
+  { key: "revenueLastYear", name: "Um ano antes", color: "hsl(var(--muted-foreground))" },
+] as const;
+
+const Revenue = ({ report }: { report: Report }) => {
+  const { series, current, previous, lastYear } = report;
+  const now = report.totals.vtex?.revenue ?? null;
+  const lines = REVENUE_LINES.filter((l) => series.some((d) => d[l.key] !== null));
+  if (now === null && !lines.length) {
+    return (
+      <Panel title="Receita na loja">
+        <Empty>Aparece aqui quando a VTEX estiver conectada.</Empty>
+      </Panel>
+    );
+  }
+  return (
+    <Panel title="Receita na loja">
+      <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-3">
+        <div>
+          <p className="text-3xl font-semibold sm:text-4xl">{money(now)}</p>
+          <p className="mt-2 flex flex-wrap items-center gap-1 text-sm">
+            {lastYear.revenue === null ? (
+              <span className="text-muted-foreground">
+                {report.syncing ? "Buscando os pedidos do ano anterior." : "Faltam pedidos do ano anterior para comparar."}
+              </span>
+            ) : (
+              <>
+                <Change now={now} before={lastYear.revenue} tone="up-good" />
+                <span className="text-muted-foreground">
+                  em relação a {fullDay(lastYear.from)}
+                  {lastYear.from !== lastYear.to && ` a ${fullDay(lastYear.to)}`} ({money(lastYear.revenue)})
+                </span>
+              </>
+            )}
+          </p>
+          <p className="mt-1 flex flex-wrap items-center gap-1 text-sm text-muted-foreground">
+            <Change now={now} before={report.before.vtex?.revenue ?? null} tone="up-good" />
+            <span>em relação a {period(previous)}</span>
+          </p>
+        </div>
+        {series.length > 1 && (
+          <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
+            {lines.map((l) => (
+              <li key={l.key} className="flex items-center gap-2">
+                <span aria-hidden className="h-0.5 w-4" style={{ background: l.color }} />
+                {l.name}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      {series.length > 1 && (
+        <div
+          className="mt-5 h-64 sm:h-80"
+          role="img"
+          aria-label={`Receita por dia, de ${period(current)}, comparada com as mesmas datas do ano anterior; os valores estão na tabela Dia a dia.`}
+        >
+          <ResponsiveContainer>
+            <LineChart data={series} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
+              <CartesianGrid vertical={false} stroke="hsl(var(--border))" />
+              <XAxis {...dateAxis} />
+              <YAxis {...valueAxis} />
+              <Tooltip
+                cursor={{ stroke: "hsl(var(--muted-foreground) / 0.5)" }}
+                content={({ active, payload }) => {
+                  const d = payload?.[0]?.payload as Day | undefined;
+                  if (!active || !d) return null;
+                  return (
+                    <div className="rounded-lg border border-border bg-popover px-3 py-2 text-sm shadow-lg">
+                      {lines.map((l) => (
+                        <p key={l.key} className="flex items-center gap-2">
+                          <span aria-hidden className="h-0.5 w-3" style={{ background: l.color }} />
+                          <span className="font-semibold tabular-nums">{cents(d[l.key])}</span>
+                          <span className="text-muted-foreground">{l.key === "revenue" ? fullDay(d.date) : "um ano antes"}</span>
+                        </p>
+                      ))}
+                      {d.revenueLastYear !== null && (
+                        <p className="mt-1 flex items-center gap-1 text-muted-foreground">
+                          <Change now={d.revenue} before={d.revenueLastYear} tone="up-good" />
+                        </p>
+                      )}
+                    </div>
+                  );
+                }}
+              />
+              {[...lines].reverse().map((l) => (
+                <Line
+                  key={l.key}
+                  dataKey={l.key}
+                  stroke={l.color}
+                  strokeWidth={2}
+                  strokeLinejoin="round"
+                  dot={false}
+                  activeDot={{ r: 4, stroke: "hsl(var(--card))", strokeWidth: 2 }}
+                  isAnimationActive={false}
+                />
+              ))}
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+    </Panel>
+  );
+};
+
+type Series = { key: Channel; name: string; color: string };
 
 const Daily = ({ days, series, label }: { days: Day[]; series: Series[]; label: string }) => (
   <>
@@ -145,22 +254,8 @@ const Daily = ({ days, series, label }: { days: Day[]; series: Series[]; label: 
       <ResponsiveContainer>
         <BarChart data={days} margin={{ top: 4, right: 0, bottom: 0, left: 0 }} barCategoryGap={2}>
           <CartesianGrid vertical={false} stroke="hsl(var(--border))" />
-          <XAxis
-            dataKey="date"
-            tickFormatter={day}
-            tickLine={false}
-            axisLine={false}
-            minTickGap={24}
-            tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
-          />
-          <YAxis
-            tickFormatter={compact}
-            tickCount={4}
-            tickLine={false}
-            axisLine={false}
-            width={56}
-            tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
-          />
+          <XAxis {...dateAxis} />
+          <YAxis {...valueAxis} />
           <Tooltip
             cursor={{ fill: "hsl(var(--foreground) / 0.05)" }}
             content={({ active, payload }) => {
@@ -412,29 +507,21 @@ const Content = ({ report }: { report: Report }) => {
   const has = (key: keyof Day) => series.some((d) => d[key] !== null);
   return (
     <div className="space-y-4">
+      <Revenue report={report} />
       <Stats totals={totals} before={report.before} />
 
       {series.length > 1 && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <Panel title="Receita na loja por dia">
-            {has("revenue") ? (
-              <Daily days={series} label="Receita por dia" series={[{ key: "revenue", name: "Receita", color: "hsl(var(--accent))" }]} />
-            ) : (
-              <Empty>Aparece aqui quando a VTEX estiver conectada.</Empty>
-            )}
-          </Panel>
-          <Panel title="Investimento em anúncios por dia">
-            {has("google") || has("meta") ? (
-              <Daily
-                days={series}
-                label="Investimento por dia em cada plataforma"
-                series={CHANNELS.filter(has).map((key) => ({ key, name: SOURCE_NAMES[key], color: CHANNEL_COLORS[key] }))}
-              />
-            ) : (
-              <Empty>Aparece aqui quando o Google Ads ou o Meta Ads estiver conectado.</Empty>
-            )}
-          </Panel>
-        </div>
+        <Panel title="Investimento em anúncios por dia">
+          {has("google") || has("meta") ? (
+            <Daily
+              days={series}
+              label="Investimento por dia em cada plataforma"
+              series={CHANNELS.filter(has).map((key) => ({ key, name: SOURCE_NAMES[key], color: CHANNEL_COLORS[key] }))}
+            />
+          ) : (
+            <Empty>Aparece aqui quando o Google Ads ou o Meta Ads estiver conectado.</Empty>
+          )}
+        </Panel>
       )}
 
       {channels.length > 0 && (
@@ -477,10 +564,11 @@ const Content = ({ report }: { report: Report }) => {
       <Panel title="Dia a dia">
         <div className="max-h-[28rem] overflow-y-auto">
           <Table
-            head={["Dia", "Receita", "Pedidos", "Google Ads", "Meta Ads", "Receita ÷ investimento", "Sessões"]}
+            head={["Dia", "Receita", "Um ano antes", "Pedidos", "Google Ads", "Meta Ads", "Receita ÷ investimento", "Sessões"]}
             rows={[...series].reverse().map((d) => [
               day(d.date),
               cents(d.revenue),
+              cents(d.revenueLastYear),
               integer(d.orders),
               cents(d.google),
               cents(d.meta),
@@ -520,7 +608,7 @@ const Dashboard = ({ onLogout }: { onLogout: () => void }) => {
           <h1 className="text-2xl font-semibold">Resultados da Pittol</h1>
           {data && (
             <p className="mt-1 text-sm text-muted-foreground">
-              {period(data.current)}, em comparação com {period(data.previous)}
+              {period(data.current)}. Os indicadores comparam com {period(data.previous)}.
             </p>
           )}
         </div>
