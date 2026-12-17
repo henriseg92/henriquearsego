@@ -1,3 +1,5 @@
+import { requester } from "@/lib/painel-api";
+
 export type Days = 1 | 7 | 30 | 90;
 export type Device = "all" | "mobile" | "tablet" | "desktop";
 export type ClickKind = "whatsapp" | "phone" | "link" | "button" | "other";
@@ -29,21 +31,7 @@ export type Stats = {
   }[];
 };
 
-export class ApiError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api/admin/${path}`, init);
-  const body = await response.json().catch(() => null);
-  if (!response.ok || !body) throw new ApiError(response.status, body?.error ?? "O servidor não respondeu como esperado.");
-  return body;
-}
+const request = requester("/api/admin");
 
 export const getStats = (days: Days, device: Device, page: string) =>
   request<Stats>(`stats?${new URLSearchParams({ days: String(days), device, page })}`);

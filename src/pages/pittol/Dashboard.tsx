@@ -1,0 +1,462 @@
+import { useState, type ReactNode } from "react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, ArrowDown, ArrowUp, RefreshCw } from "lucide-react";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { BarRow, Empty, Panel, Segmented, Table } from "@/components/painel";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { getReport, refresh, type Ads, type Channel, type Day, type Range, type Report, type Source, type SourceId, type Totals } from "./api";
+
+const RANGES: { value: Range; label: string }[] = [
+  { value: "1", label: "Ontem" },
+  { value: "7", label: "7 dias" },
+  { value: "30", label: "30 dias" },
+  { value: "month", label: "Mês" },
+  { value: "90", label: "90 dias" },
+];
+const SOURCE_NAMES: Record<SourceId, string> = { vtex: "VTEX", google: "Google Ads", meta: "Meta Ads", ga4: "Analytics" };
+const CHANNELS: Channel[] = ["google", "meta"];
+// Par conferido para daltonismo e contraste sobre o fundo dos painéis.
+const CHANNEL_COLORS: Record<Channel, string> = { google: "#3987e5", meta: "#d95926" };
+const TRAFFIC_NAMES: Record<string, string> = {
+  Direct: "Direto",
+  "Organic Search": "Busca orgânica",
+  "Paid Search": "Busca paga",
+  "Organic Social": "Social orgânico",
+  "Paid Social": "Social pago",
+  "Organic Shopping": "Shopping orgânico",
+  "Paid Shopping": "Shopping pago",
+  "Organic Video": "Vídeo orgânico",
+  "Paid Video": "Vídeo pago",
+  "Paid Other": "Outros pagos",
+  "Cross-network": "Performance Max e multicanal",
+  Referral: "Referência",
+  Email: "E-mail",
+  Affiliates: "Afiliados",
+  "Mobile Push Notifications": "Notificações push",
+  "AI Assistant": "Assistentes de IA",
+  Unassigned: "Não atribuído",
+};
+const FEW_CAMPAIGNS = 10;
+
+const format = (options: Intl.NumberFormatOptions) => {
+  const f = new Intl.NumberFormat("pt-BR", options);
+  return (n: number | null | undefined) => (n === null || n === undefined || !Number.isFinite(n) ? "–" : f.format(n));
+};
+const integer = format({ maximumFractionDigits: 0 });
+const money = format({ style: "currency", currency: "BRL", maximumFractionDigits: 0 });
+const cents = format({ style: "currency", currency: "BRL" });
+const compact = format({ notation: "compact", maximumFractionDigits: 2 });
+const percent = format({ style: "percent", maximumFractionDigits: 2 });
+const times = format({ minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const roas = (n: number | null) => (n === null ? "–" : `${times(n)}x`);
+
+const day = (date: string) => `${date.slice(8)}/${date.slice(5, 7)}`;
+const period = ({ from, to }: { from: string; to: string }) => (from === to ? day(from) : `${day(from)} a ${day(to)}`);
+const ratio = (a: number | null | undefined, b: number | null | undefined) =>
+  a === null || a === undefined || !b ? null : a / b;
+
+/** Contas que cruzam fontes só saem quando todas têm o período completo. */
+function summarize({ vtex, google, meta, ga4 }: Totals) {
+  const cost = google && meta ? google.cost + meta.cost : null;
+  return {
+    revenue: vtex?.revenue ?? null,
+    orders: vtex?.orders ?? null,
+    ticket: ratio(vtex?.revenue, vtex?.orders),
+    cost,
+    roas: ratio(vtex?.revenue, cost),
+    cpa: ratio(cost, vtex?.orders),
+    sessions: ga4?.sessions ?? null,
+    conversion: ratio(vtex?.orders, ga4?.sessions),
+  };
+}
+
+type Tone = "up-good" | "up-bad" | "neutral";
+
+const Change = ({ now, before, tone }: { now: number | null; before: number | null; tone: Tone }) => {
+  const change = now === null ? null : ratio(now - (before ?? 0), before);
+  if (change === null) return <span>Sem comparação</span>;
+  const rounded = Math.round(change * 100);
+  if (rounded === 0) return <span>Estável</span>;
+  const good = tone === "neutral" ? null : rounded > 0 === (tone === "up-good");
+  const Arrow = rounded > 0 ? ArrowUp : ArrowDown;
+  return (
+    <>
+      <Arrow aria-hidden className={cn("h-3.5 w-3.5 shrink-0", good === true && "text-emerald-400", good === false && "text-red-400")} />
+      <span>
+        {integer(Math.abs(rounded))}% {rounded > 0 ? "acima" : "abaixo"}
+      </span>
+    </>
+  );
+};
+
+const Stat = (props: { label: string; value: string; now: number | null; before: number | null; tone?: Tone; missing: SourceId[] }) => (
+  <div className="min-w-0 rounded-xl border border-border/70 bg-card p-4 sm:p-5">
+    <p className="text-sm text-muted-foreground">{props.label}</p>
+    <p className="mt-1 text-xl font-semibold sm:text-2xl">{props.value}</p>
+    <p className="mt-2 flex items-center gap-1 text-xs text-muted-foreground">
+      {props.missing.length ? (
+        `Falta ${props.missing.map((id) => SOURCE_NAMES[id]).join(", ")}`
+      ) : (
+        <Change now={props.now} before={props.before} tone={props.tone ?? "up-good"} />
+      )}
+    </p>
+  </div>
+);
+
+const Stats = ({ totals, before }: { totals: Totals; before: Totals }) => {
+  const now = summarize(totals);
+  const past = summarize(before);
+  const missing = (...ids: SourceId[]) => ids.filter((id) => !totals[id]);
+  const stat = (key: keyof typeof now) => ({ now: now[key], before: past[key] });
+  return (
+    <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+      <Stat label="Receita na loja" value={money(now.revenue)} {...stat("revenue")} missing={missing("vtex")} />
+      <Stat label="Pedidos aprovados" value={integer(now.orders)} {...stat("orders")} missing={missing("vtex")} />
+      <Stat label="Investimento em anúncios" value={money(now.cost)} {...stat("cost")} tone="neutral" missing={missing("google", "meta")} />
+      <Stat label="Receita ÷ investimento" value={roas(now.roas)} {...stat("roas")} missing={missing("vtex", "google", "meta")} />
+      <Stat label="Ticket médio" value={cents(now.ticket)} {...stat("ticket")} missing={missing("vtex")} />
+      <Stat label="Investimento por pedido" value={cents(now.cpa)} {...stat("cpa")} tone="up-bad" missing={missing("vtex", "google", "meta")} />
+      <Stat label="Sessões no site" value={integer(now.sessions)} {...stat("sessions")} missing={missing("ga4")} />
+      <Stat label="Sessões que viram pedido" value={percent(now.conversion)} {...stat("conversion")} missing={missing("vtex", "ga4")} />
+    </div>
+  );
+};
+
+type Series = { key: "revenue" | Channel; name: string; color: string };
+
+const Daily = ({ days, series, label }: { days: Day[]; series: Series[]; label: string }) => (
+  <>
+    {series.length > 1 && (
+      <ul className="mb-3 flex gap-4 text-sm text-muted-foreground">
+        {series.map((s) => (
+          <li key={s.key} className="flex items-center gap-2">
+            <span aria-hidden className="h-2.5 w-2.5 rounded-sm" style={{ background: s.color }} />
+            {s.name}
+          </li>
+        ))}
+      </ul>
+    )}
+    <div className="h-52" role="img" aria-label={`${label}; os valores estão na tabela Dia a dia.`}>
+      <ResponsiveContainer>
+        <BarChart data={days} margin={{ top: 4, right: 0, bottom: 0, left: 0 }} barCategoryGap={2}>
+          <CartesianGrid vertical={false} stroke="hsl(var(--border))" />
+          <XAxis
+            dataKey="date"
+            tickFormatter={day}
+            tickLine={false}
+            axisLine={false}
+            minTickGap={24}
+            tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
+          />
+          <YAxis
+            tickFormatter={compact}
+            tickCount={4}
+            tickLine={false}
+            axisLine={false}
+            width={56}
+            tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
+          />
+          <Tooltip
+            cursor={{ fill: "hsl(var(--foreground) / 0.05)" }}
+            content={({ active, payload }) => {
+              const d = payload?.[0]?.payload as Day | undefined;
+              if (!active || !d) return null;
+              return (
+                <div className="rounded-lg border border-border bg-popover px-3 py-2 text-sm shadow-lg">
+                  <p className="text-muted-foreground">{day(d.date)}</p>
+                  {series.map((s) => (
+                    <p key={s.key} className="flex items-center gap-2">
+                      {series.length > 1 && <span aria-hidden className="h-0.5 w-3" style={{ background: s.color }} />}
+                      <span className="font-semibold tabular-nums">{cents(d[s.key])}</span>
+                      <span className="text-muted-foreground">{s.name}</span>
+                    </p>
+                  ))}
+                </div>
+              );
+            }}
+          />
+          {series.map((s, i) => (
+            <Bar
+              key={s.key}
+              dataKey={s.key}
+              stackId="total"
+              fill={s.color}
+              stroke="hsl(var(--card))"
+              strokeWidth={series.length > 1 ? 1 : 0}
+              maxBarSize={24}
+              radius={i === series.length - 1 ? [4, 4, 0, 0] : 0}
+              isAnimationActive={false}
+            />
+          ))}
+        </BarChart>
+      </ResponsiveContainer>
+    </div>
+  </>
+);
+
+const ChannelName = ({ channel, children }: { channel: Channel; children: ReactNode }) => (
+  <span className="flex min-w-[9rem] items-center gap-2">
+    <span aria-hidden className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: CHANNEL_COLORS[channel] }} />
+    <span className="break-words">{children}</span>
+  </span>
+);
+
+const ADS_HEAD = ["Investimento", "Cliques", "Compras", "Receita atribuída", "ROAS", "Custo por compra"];
+const adsCells = (a: Pick<Ads, "cost" | "clicks" | "conversions" | "value">) => [
+  cents(a.cost),
+  integer(a.clicks),
+  integer(a.conversions),
+  cents(a.value),
+  roas(ratio(a.value, a.cost)),
+  cents(ratio(a.cost, a.conversions)),
+];
+
+const Campaigns = ({ campaigns }: { campaigns: Report["campaigns"] }) => {
+  const [channel, setChannel] = useState<Channel | "all">("all");
+  const [showAll, setShowAll] = useState(false);
+  const rows = campaigns.filter((c) => channel === "all" || c.channel === channel);
+  return (
+    <Panel title="Campanhas" hint="Da que mais investiu para a que menos investiu. Compras e receita são as que cada plataforma atribui a si.">
+      <div className="mb-3 flex">
+        <Segmented<Channel | "all">
+          label="Plataforma"
+          options={[{ value: "all", label: "Todas" }, ...CHANNELS.map((value) => ({ value, label: SOURCE_NAMES[value] }))]}
+          value={channel}
+          onChange={setChannel}
+        />
+      </div>
+      {rows.length ? (
+        <Table
+          head={["Campanha", ...ADS_HEAD]}
+          rows={(showAll ? rows : rows.slice(0, FEW_CAMPAIGNS)).map((c) => [
+            <ChannelName channel={c.channel}>
+              {c.name}
+              <span className="sr-only"> ({SOURCE_NAMES[c.channel]})</span>
+            </ChannelName>,
+            ...adsCells(c),
+          ])}
+        />
+      ) : (
+        <Empty>Nenhuma campanha com dados neste período.</Empty>
+      )}
+      {rows.length > FEW_CAMPAIGNS && (
+        <Button variant="ghost" size="sm" className="mt-3" onClick={() => setShowAll(!showAll)}>
+          {showAll ? "Mostrar menos" : `Mostrar as ${rows.length} campanhas`}
+        </Button>
+      )}
+    </Panel>
+  );
+};
+
+const Orders = ({ vtex, payments }: { vtex: NonNullable<Totals["vtex"]>; payments: Report["payments"] }) => (
+  <div className="grid gap-4 lg:grid-cols-2">
+    <Panel title="Situação dos pedidos" hint="Pedidos feitos no período, pela situação atual na VTEX. O valor inclui frete.">
+      <Table
+        head={["Situação", "Pedidos", "Valor"]}
+        rows={[
+          ["Aprovados", integer(vtex.orders), cents(vtex.revenue)],
+          ["Aguardando pagamento ou confirmação", integer(vtex.pending), cents(vtex.pendingRevenue)],
+          ["Cancelados", integer(vtex.canceled), cents(vtex.canceledRevenue)],
+        ]}
+      />
+    </Panel>
+    <Panel title="Formas de pagamento" hint="Parte da receita dos pedidos aprovados.">
+      {payments.length ? (
+        <ul className="space-y-3">
+          {payments.slice(0, 6).map((p) => (
+            <BarRow
+              key={p.name}
+              name={p.name}
+              detail={money(p.revenue)}
+              value={percent(ratio(p.revenue, vtex.revenue))}
+              ratio={ratio(p.revenue, vtex.revenue) ?? 0}
+            />
+          ))}
+        </ul>
+      ) : (
+        <Empty>Nenhum pedido aprovado neste período.</Empty>
+      )}
+    </Panel>
+  </div>
+);
+
+/** Avisa só sobre o que muda a leitura dos números. */
+const Problems = ({ sources, current, syncing }: { sources: Source[]; current: Report["current"]; syncing: boolean }) => {
+  const problems = sources.flatMap((s) => {
+    const name = SOURCE_NAMES[s.id];
+    if (!s.configured) return [`Falta conectar: ${name}.`];
+    if (s.since && s.since <= current.from && s.through! >= current.to) return [];
+    if (syncing) return [`Buscando os dados de ${name}. A primeira busca pode levar alguns minutos.`];
+    const until = s.through ? `tem dados só até ${day(s.through)}` : "ainda não trouxe dados";
+    return [`${name} ${until}.${s.error ? ` ${s.error}` : ""}`];
+  });
+  if (!problems.length) return null;
+  return (
+    <div role="status" className="mb-4 flex gap-3 rounded-xl border border-border/70 bg-card p-4 text-sm">
+      <AlertTriangle aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+      <ul className="min-w-0 space-y-1 break-words">
+        {problems.map((p) => (
+          <li key={p}>{p}</li>
+        ))}
+      </ul>
+    </div>
+  );
+};
+
+const Content = ({ report }: { report: Report }) => {
+  const { totals, series } = report;
+  const channels = CHANNELS.filter((c) => totals[c]);
+  const has = (key: keyof Day) => series.some((d) => d[key] !== null);
+  return (
+    <div className="space-y-4">
+      <Stats totals={totals} before={report.before} />
+
+      {series.length > 1 && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Panel title="Receita na loja por dia">
+            {has("revenue") ? (
+              <Daily days={series} label="Receita por dia" series={[{ key: "revenue", name: "Receita", color: "hsl(var(--accent))" }]} />
+            ) : (
+              <Empty>Aparece aqui quando a VTEX estiver conectada.</Empty>
+            )}
+          </Panel>
+          <Panel title="Investimento em anúncios por dia">
+            {has("google") || has("meta") ? (
+              <Daily
+                days={series}
+                label="Investimento por dia em cada plataforma"
+                series={CHANNELS.filter(has).map((key) => ({ key, name: SOURCE_NAMES[key], color: CHANNEL_COLORS[key] }))}
+              />
+            ) : (
+              <Empty>Aparece aqui quando o Google Ads ou o Meta Ads estiver conectado.</Empty>
+            )}
+          </Panel>
+        </div>
+      )}
+
+      {channels.length > 0 && (
+        <Panel
+          title="Plataformas de anúncio"
+          hint="Google e Meta podem contar a mesma venda. Por isso, a soma das duas não é a receita da loja."
+        >
+          <Table
+            head={["Plataforma", ...ADS_HEAD]}
+            rows={channels.map((c) => [<ChannelName channel={c}>{SOURCE_NAMES[c]}</ChannelName>, ...adsCells(totals[c]!)])}
+          />
+        </Panel>
+      )}
+
+      {totals.vtex && <Orders vtex={totals.vtex} payments={report.payments} />}
+      {report.campaigns.length > 0 && <Campaigns campaigns={report.campaigns} />}
+
+      {report.traffic.length > 0 && (
+        <Panel title="De onde vêm as sessões" hint="Compras e receita são as medidas pelo Analytics, não as da VTEX.">
+          <Table
+            head={["Canal", "Sessões", "Compras", "Taxa", "Receita"]}
+            rows={report.traffic.map((t) => [
+              TRAFFIC_NAMES[t.name] ?? t.name,
+              integer(t.sessions),
+              integer(t.purchases),
+              percent(ratio(t.purchases, t.sessions)),
+              cents(t.revenue),
+            ])}
+          />
+        </Panel>
+      )}
+
+      <Panel title="Dia a dia">
+        <div className="max-h-[28rem] overflow-y-auto">
+          <Table
+            head={["Dia", "Receita", "Pedidos", "Google Ads", "Meta Ads", "Receita ÷ investimento", "Sessões"]}
+            rows={[...series].reverse().map((d) => [
+              day(d.date),
+              cents(d.revenue),
+              integer(d.orders),
+              cents(d.google),
+              cents(d.meta),
+              roas(d.google === null || d.meta === null ? null : ratio(d.revenue, d.google + d.meta)),
+              integer(d.sessions),
+            ])}
+          />
+        </div>
+      </Panel>
+    </div>
+  );
+};
+
+const Dashboard = ({ onLogout }: { onLogout: () => void }) => {
+  const client = useQueryClient();
+  const [range, setRange] = useState<Range>("7");
+  const { data, error, isPlaceholderData } = useQuery({
+    queryKey: ["pittol", range],
+    queryFn: () => getReport(range),
+    placeholderData: keepPreviousData,
+    // Durante a coleta, acompanha de perto; no resto do dia os dados não mudam.
+    refetchInterval: (query) => (query.state.data?.syncing ? 5_000 : 600_000),
+    retry: 1,
+  });
+  const update = useMutation({
+    mutationFn: refresh,
+    onSuccess: () => client.invalidateQueries({ queryKey: ["pittol"] }),
+  });
+  const busy = update.isPending || Boolean(data?.syncing);
+  const lastOk = Math.max(0, ...(data?.sources.map((s) => s.lastOk ?? 0) ?? []));
+  const problem = update.error ?? error;
+
+  return (
+    <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+      <header className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold">Resultados da Pittol</h1>
+          {data && (
+            <p className="mt-1 text-sm text-muted-foreground">
+              {period(data.current)}, em comparação com {period(data.previous)}
+            </p>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => update.mutate()}>
+            <RefreshCw aria-hidden className={cn("mr-2 h-4 w-4", busy && "motion-safe:animate-spin")} />
+            {busy ? "Atualizando…" : "Atualizar"}
+          </Button>
+          <Button variant="ghost" size="sm" onClick={onLogout}>
+            Sair
+          </Button>
+        </div>
+      </header>
+
+      <div className="my-6 flex flex-wrap items-center gap-x-4 gap-y-2">
+        <Segmented<Range> label="Período" options={RANGES} value={range} onChange={setRange} />
+        {lastOk > 0 && (
+          <p className="text-sm text-muted-foreground">
+            Atualizado em{" "}
+            {new Date(lastOk).toLocaleString("pt-BR", {
+              day: "2-digit",
+              month: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+              timeZone: "America/Sao_Paulo",
+            })}
+          </p>
+        )}
+      </div>
+
+      {problem && (
+        <p role="alert" className="mb-4 text-sm text-red-400">
+          {problem.message}
+        </p>
+      )}
+      {data ? (
+        <div className={cn("transition-opacity", isPlaceholderData && "opacity-50")}>
+          <Problems sources={data.sources} current={data.current} syncing={data.syncing} />
+          <Content report={data} />
+        </div>
+      ) : (
+        !error && <p className="text-sm text-muted-foreground">Carregando…</p>
+      )}
+    </div>
+  );
+};
+
+export default Dashboard;

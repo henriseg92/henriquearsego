@@ -83,3 +83,15 @@ Mostra visitas, cliques, scroll, origem e contatos. O próprio servidor do site 
 3. Mantenha o domínio apontando para a porta 80 e uma única réplica.
 
 **No seu computador:** copie `.env.example` para `.env.local` e rode `npm run dev`. O painel fica em `http://localhost/admin` e os dados de teste em `data/dev.db`.
+
+## Resultados da Pittol (/dashboard/pittol)
+
+Todo dia, depois das 6h de Brasília, o servidor busca os dados até ontem na VTEX, no Google Ads, no Meta Ads e no GA4 e grava em SQLite, no mesmo volume `/data`. A primeira busca traz 180 dias; as seguintes refazem os últimos 14, porque pedidos são cancelados e conversões são atribuídas depois. Se uma fonte falhar, as outras seguem e ela tenta de novo em uma hora.
+
+Da VTEX ficam só as somas por dia, situação e forma de pagamento. Nenhum dado de cliente é gravado.
+
+**Para conectar**, preencha as variáveis de `.env.example` no EasyPanel, em *Environment*. Cada fonte começa a funcionar quando as dela estiverem completas; o painel mostra o que falta.
+
+- **VTEX:** a chave precisa de um perfil que possa ver pedidos (OMS).
+- **Meta:** crie um usuário do sistema no Gerenciador de Negócios, dê a ele acesso de leitura à conta de anúncios e gere um token com `ads_read`, sem validade.
+- **Google:** no Google Cloud, deixe o app OAuth em *Em produção* (em *Teste*, o acesso vence a cada 7 dias) e crie um cliente do tipo *App para computador*. Ponha `GOOGLE_CLIENT_ID` e `GOOGLE_CLIENT_SECRET` no `.env.local` e rode `npm run google-token`: ele abre o navegador e grava o `GOOGLE_REFRESH_TOKEN` no `.env.local`. Depois copie os três para o EasyPanel.

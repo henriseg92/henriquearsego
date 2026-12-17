@@ -1,7 +1,8 @@
 import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { hasIgnoreChoice, setIgnoreMyVisits } from "@/lib/analytics";
-import { ApiError, getStats, logout } from "./api";
+import { ApiError } from "@/lib/painel-api";
+import { getStats, login, logout } from "./api";
 import Dashboard from "./Dashboard";
 import Login from "./Login";
 
@@ -29,7 +30,7 @@ const Admin = () => {
   };
 
   if (isPending) return null;
-  if (error instanceof ApiError && error.status === 401) return <Login onSuccess={enter} />;
+  if (error instanceof ApiError && error.status === 401) return <Login title="Painel do site" username="admin" login={login} onSuccess={enter} />;
   return <Dashboard onLogout={leave} />;
 };
 

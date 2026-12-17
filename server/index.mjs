@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import { createApi } from "./api.mjs";
 import { openDb } from "./db.mjs";
+import { createPittol } from "./pittol.mjs";
 
 const PORT = Number(process.env.PORT) || 80;
 const DIST = resolve(import.meta.dirname, "../dist");
@@ -73,13 +74,19 @@ async function serveStatic(req, res) {
     "x-content-type-options": "nosniff",
     ...(asset.zipped && { vary: "accept-encoding" }),
     ...(zipped && { "content-encoding": "gzip" }),
-    ...(/^\/admin(\/|$)/.test(pathname) && { "x-robots-tag": "noindex, nofollow", "x-frame-options": "DENY" }),
+    ...(/^\/(admin|dashboard)(\/|$)/.test(pathname) && { "x-robots-tag": "noindex, nofollow", "x-frame-options": "DENY" }),
   });
   res.end(req.method === "HEAD" ? undefined : body);
 }
 
 const db = openDb(DB_FILE);
-const api = createApi({ db, password: process.env.ADMIN_PASSWORD });
+const pittol = createPittol({ db });
+const api = createApi({
+  db,
+  password: process.env.ADMIN_PASSWORD,
+  pittol,
+  pittolPassword: process.env.PITTOL_PASSWORD,
+});
 
 const server = createServer(async (req, res) => {
   try {
@@ -94,6 +101,8 @@ const server = createServer(async (req, res) => {
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`Site no ar na porta ${PORT}. Dados em ${DB_FILE}`);
   if (!process.env.ADMIN_PASSWORD) console.warn("ADMIN_PASSWORD não definida: o painel /admin fica bloqueado.");
+  if (!process.env.PITTOL_PASSWORD) console.warn("PITTOL_PASSWORD não definida: o /dashboard/pittol fica bloqueado.");
+  pittol.start();
 });
 
 for (const signal of ["SIGTERM", "SIGINT"]) {

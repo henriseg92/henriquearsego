@@ -13,6 +13,7 @@ import BlogPost from "./pages/BlogPost";
 
 // Fora do pacote principal: quem visita o site não baixa o painel.
 const Admin = lazy(() => import("./pages/admin/Admin"));
+const Pittol = lazy(() => import("./pages/pittol/Pittol"));
 
 const queryClient = new QueryClient();
 
@@ -20,7 +21,7 @@ const queryClient = new QueryClient();
 const Analytics = () => {
   const { pathname } = useLocation();
   useEffect(() => {
-    if (!/^\/admin(\/|$)/.test(pathname)) return startAnalytics(pathname);
+    if (!/^\/(admin|dashboard)(\/|$)/.test(pathname)) return startAnalytics(pathname);
   }, [pathname]);
   return null;
 };
@@ -42,6 +43,14 @@ const App = () => (
             element={
               <Suspense fallback={null}>
                 <Admin />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/dashboard/pittol"
+            element={
+              <Suspense fallback={null}>
+                <Pittol />
               </Suspense>
             }
           />

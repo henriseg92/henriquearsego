@@ -1,0 +1,497 @@
+// Dados diários da Pittol: coleta de VTEX, Google Ads, Meta Ads e GA4, e o resumo do /dashboard/pittol.
+// O repositório é público: contas e chaves vêm só de variáveis de ambiente (veja .env.example).
+
+const DAY = 86_400_000;
+const TZ_OFFSET = -3 * 3_600_000; // Brasília, sem horário de verão.
+const SYNC_HOUR = 6;
+const BACKFILL_DAYS = 180; // Cobre o período de 90 dias e o anterior a ele.
+const RESYNC_DAYS = 14; // Pedidos são cancelados e conversões são atribuídas dias depois.
+const CHUNK_DAYS = 30;
+const RETRY_MS = 3_600_000;
+
+const GOOGLE_ADS_API = "https://googleads.googleapis.com/v27";
+const META_API = "https://graph.facebook.com/v27.0";
+
+export const SOURCES = ["vtex", "google", "meta", "ga4"];
+export const RANGES = new Set(["1", "7", "30", "month", "90"]);
+
+const REQUIRED = {
+  vtex: ["PITTOL_VTEX_ACCOUNT", "PITTOL_VTEX_APP_KEY", "PITTOL_VTEX_APP_TOKEN"],
+  google: [
+    "PITTOL_GOOGLE_ADS_CUSTOMER_ID",
+    "GOOGLE_ADS_DEVELOPER_TOKEN",
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET",
+    "GOOGLE_REFRESH_TOKEN",
+  ],
+  meta: ["PITTOL_META_ACCOUNT_ID", "PITTOL_META_TOKEN"],
+  ga4: ["PITTOL_GA4_PROPERTY_ID", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"],
+};
+
+// O que não está em nenhuma das listas é pedido aprovado (pagamento confirmado em diante).
+const CANCELED = new Set(["canceled", "cancel", "canceling", "cancellation-requested", "request-cancel"]);
+const PENDING = new Set([
+  "payment-pending",
+  "waiting-for-seller-confirmation",
+  "waiting-for-order-authorization",
+  "order-created",
+  "order-completed",
+  "on-order-completed",
+  "on-order-completed-ffm",
+  "order-accepted",
+  "incomplete",
+]);
+export const orderGroup = (status) => (CANCELED.has(status) ? "canceled" : PENDING.has(status) ? "pending" : "approved");
+
+/* ---------- Datas (texto AAAA-MM-DD, no horário de Brasília) ---------- */
+
+export const localDate = (time) => new Date(time + TZ_OFFSET).toISOString().slice(0, 10);
+const addDays = (date, n) => new Date(Date.parse(date) + n * DAY).toISOString().slice(0, 10);
+const daysBetween = (from, to) => Math.round((Date.parse(to) - Date.parse(from)) / DAY) + 1;
+const eachDay = (from, to) => Array.from({ length: daysBetween(from, to) }, (_, i) => addDays(from, i));
+
+/** Só dias completos: todo período termina ontem. */
+export function periodFor(range, now) {
+  const to = addDays(localDate(now), -1);
+  if (range !== "month") {
+    const days = Number(range);
+    const from = addDays(to, 1 - days);
+    return { current: { from, to }, previous: { from: addDays(from, -days), to: addDays(from, -1) } };
+  }
+  // Mês de ontem até ontem, contra os mesmos dias do mês anterior.
+  const from = `${to.slice(0, 8)}01`;
+  const lastOfPrevious = addDays(from, -1);
+  const sameDay = `${lastOfPrevious.slice(0, 8)}${to.slice(8)}`;
+  return {
+    current: { from, to },
+    previous: { from: `${lastOfPrevious.slice(0, 8)}01`, to: sameDay < lastOfPrevious ? sameDay : lastOfPrevious },
+  };
+}
+
+/* ---------- Banco ---------- */
+
+export function initPittol(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS pittol_ads (
+      channel TEXT NOT NULL,
+      date TEXT NOT NULL,
+      campaign_id TEXT NOT NULL,
+      campaign TEXT NOT NULL,
+      cost REAL NOT NULL,
+      impressions INTEGER NOT NULL,
+      clicks INTEGER NOT NULL,
+      conversions REAL NOT NULL,
+      value REAL NOT NULL,
+      PRIMARY KEY (channel, date, campaign_id)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS pittol_ga4 (
+      date TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      sessions INTEGER NOT NULL,
+      purchases REAL NOT NULL,
+      revenue REAL NOT NULL,
+      PRIMARY KEY (date, channel)
+    ) WITHOUT ROWID;
+    -- Pedidos já somados por dia: nenhum dado de cliente é gravado.
+    CREATE TABLE IF NOT EXISTS pittol_vtex (
+      date TEXT NOT NULL,
+      status TEXT NOT NULL,
+      payment TEXT NOT NULL,
+      orders INTEGER NOT NULL,
+      items INTEGER NOT NULL,
+      cents INTEGER NOT NULL,
+      PRIMARY KEY (date, status, payment)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS pittol_sync (
+      source TEXT PRIMARY KEY,
+      since TEXT,
+      through TEXT,
+      last_ok INTEGER,
+      last_try INTEGER,
+      error TEXT
+    ) WITHOUT ROWID;
+  `);
+}
+
+const ADS_INSERT = "INSERT INTO pittol_ads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+const adsRow = (channel) => (r) =>
+  [channel, r.date, r.id, r.name, r.cost, r.impressions, r.clicks, r.conversions, r.value];
+const STORE = {
+  vtex: {
+    clear: "DELETE FROM pittol_vtex WHERE date BETWEEN ? AND ?",
+    insert: "INSERT INTO pittol_vtex VALUES (?, ?, ?, ?, ?, ?)",
+    row: (r) => [r.date, r.status, r.payment, r.orders, r.items, r.cents],
+  },
+  google: { clear: "DELETE FROM pittol_ads WHERE channel = 'google' AND date BETWEEN ? AND ?", insert: ADS_INSERT, row: adsRow("google") },
+  meta: { clear: "DELETE FROM pittol_ads WHERE channel = 'meta' AND date BETWEEN ? AND ?", insert: ADS_INSERT, row: adsRow("meta") },
+  ga4: {
+    clear: "DELETE FROM pittol_ga4 WHERE date BETWEEN ? AND ?",
+    insert: "INSERT INTO pittol_ga4 VALUES (?, ?, ?, ?, ?)",
+    row: (r) => [r.date, r.channel, r.sessions, r.purchases, r.revenue],
+  },
+};
+
+/** Troca os dias do intervalo pelos recém-coletados e registra até onde a fonte foi. */
+export function saveRange(db, source, from, to, rows) {
+  const { clear, insert, row } = STORE[source];
+  db.exec("BEGIN");
+  try {
+    db.prepare(clear).run(from, to);
+    const statement = db.prepare(insert);
+    for (const r of rows) statement.run(...row(r));
+    db.prepare(`
+      INSERT INTO pittol_sync (source, since, through) VALUES (?, ?, ?)
+      ON CONFLICT (source) DO UPDATE SET
+        since = min(coalesce(since, excluded.since), excluded.since),
+        through = max(coalesce(through, excluded.through), excluded.through)
+    `).run(source, from, to);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/* ---------- Coleta ---------- */
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const num = (value) => Number(value) || 0;
+
+function apiMessage(body) {
+  const error = (Array.isArray(body) ? body[0] : body)?.error;
+  const detail = error?.details?.flatMap((d) => d.errors ?? []).map((e) => e.message).find(Boolean);
+  if (error === "invalid_grant") return "O acesso do Google venceu ou foi revogado. Gere um novo GOOGLE_REFRESH_TOKEN.";
+  return detail ?? error?.error_user_msg ?? error?.message ?? body?.error_description ?? body?.message ?? body?.title ?? "";
+}
+
+/** JSON com limite de tempo e novas tentativas quando a API está ocupada. */
+async function fetchJson(fetcher, url, init, retryDelay) {
+  for (let attempt = 1; ; attempt++) {
+    let response;
+    try {
+      response = await fetcher(url, { ...init, signal: AbortSignal.timeout(90_000) });
+    } catch (error) {
+      if (attempt < 4) {
+        await wait(retryDelay * 2 ** attempt);
+        continue;
+      }
+      throw new Error(`Sem resposta de ${new URL(url).hostname} (${error.name}).`);
+    }
+    const body = await response.json().catch(() => null);
+    if (response.ok && body !== null) return body;
+    if ((response.status === 429 || response.status >= 500) && attempt < 4) {
+      await wait(retryDelay * 2 ** attempt);
+      continue;
+    }
+    throw new Error(`${new URL(url).hostname} respondeu ${response.status}. ${apiMessage(body)}`.trim().slice(0, 300));
+  }
+}
+
+export function createCollectors(env, { fetcher = fetch, retryDelay = 1000 } = {}) {
+  const call = (url, init) => fetchJson(fetcher, url, init, retryDelay);
+  const digits = (name) => env[name].replace(/\D/g, "");
+
+  let google = null;
+  async function googleToken() {
+    if (google && google.expires > Date.now()) return google.token;
+    const body = await call("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: env.GOOGLE_CLIENT_ID,
+        client_secret: env.GOOGLE_CLIENT_SECRET,
+        refresh_token: env.GOOGLE_REFRESH_TOKEN,
+      }),
+    });
+    google = { token: body.access_token, expires: Date.now() + (body.expires_in - 120) * 1000 };
+    return google.token;
+  }
+  const googlePost = async (url, body, headers = {}) =>
+    call(url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${await googleToken()}`, "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    });
+
+  return {
+    async vtex(from, to) {
+      const rows = new Map();
+      for (const date of eachDay(from, to)) {
+        // O dia de Brasília vai das 3h às 3h em UTC.
+        const start = new Date(Date.parse(date) - TZ_OFFSET);
+        const end = new Date(start.getTime() + DAY - 1);
+        for (let page = 1, pages = 1; page <= pages; page++) {
+          const query = new URLSearchParams({
+            f_creationDate: `creationDate:[${start.toISOString()} TO ${end.toISOString()}]`,
+            orderBy: "creationDate,asc",
+            per_page: "100",
+            page: String(page),
+          });
+          const body = await call(`https://${env.PITTOL_VTEX_ACCOUNT}.vtexcommercestable.com.br/api/oms/pvt/orders?${query}`, {
+            headers: {
+              accept: "application/json",
+              "x-vtex-api-appkey": env.PITTOL_VTEX_APP_KEY,
+              "x-vtex-api-apptoken": env.PITTOL_VTEX_APP_TOKEN,
+            },
+          });
+          if (!Array.isArray(body.list) || !body.paging) throw new Error("A VTEX respondeu em um formato inesperado.");
+          pages = body.paging.pages;
+          // A VTEX só entrega 30 páginas por consulta; melhor avisar do que somar pela metade.
+          if (pages > 30) throw new Error(`Mais de 3.000 pedidos em ${date}: passou do limite da consulta da VTEX.`);
+          for (const order of body.list) {
+            const status = order.status || "desconhecido";
+            const payment = order.paymentNames || "Não informado";
+            const key = JSON.stringify([date, status, payment]);
+            const row = rows.get(key) ?? { date, status, payment, orders: 0, items: 0, cents: 0 };
+            row.orders += 1;
+            row.items += num(order.totalItems);
+            row.cents += Math.round(num(order.totalValue));
+            rows.set(key, row);
+          }
+        }
+      }
+      return [...rows.values()];
+    },
+
+    async google(from, to) {
+      const batches = await googlePost(
+        `${GOOGLE_ADS_API}/customers/${digits("PITTOL_GOOGLE_ADS_CUSTOMER_ID")}/googleAds:searchStream`,
+        {
+          query: `
+            SELECT campaign.id, campaign.name, segments.date, metrics.cost_micros, metrics.impressions,
+              metrics.clicks, metrics.conversions, metrics.conversions_value
+            FROM campaign WHERE segments.date BETWEEN '${from}' AND '${to}'`,
+        },
+        {
+          "developer-token": env.GOOGLE_ADS_DEVELOPER_TOKEN,
+          ...(env.GOOGLE_ADS_LOGIN_CUSTOMER_ID && { "login-customer-id": digits("GOOGLE_ADS_LOGIN_CUSTOMER_ID") }),
+        },
+      );
+      return batches.flatMap((batch) => batch.results ?? []).map(({ campaign, segments, metrics }) => ({
+        date: segments.date,
+        id: String(campaign.id),
+        name: campaign.name,
+        cost: num(metrics.costMicros) / 1e6,
+        impressions: num(metrics.impressions),
+        clicks: num(metrics.clicks),
+        conversions: num(metrics.conversions),
+        value: num(metrics.conversionsValue),
+      }));
+    },
+
+    async meta(from, to) {
+      const purchases = (list) => num(list?.find((a) => a.action_type === "omni_purchase")?.value);
+      const rows = [];
+      let after = "";
+      do {
+        const query = new URLSearchParams({
+          level: "campaign",
+          time_increment: "1",
+          time_range: JSON.stringify({ since: from, until: to }),
+          fields: "campaign_id,campaign_name,spend,impressions,inline_link_clicks,actions,action_values",
+          limit: "200",
+          ...(after && { after }),
+        });
+        const body = await call(`${META_API}/act_${digits("PITTOL_META_ACCOUNT_ID")}/insights?${query}`, {
+          headers: { authorization: `Bearer ${env.PITTOL_META_TOKEN}` },
+        });
+        if (!Array.isArray(body.data)) throw new Error("O Meta respondeu em um formato inesperado.");
+        for (const r of body.data) {
+          rows.push({
+            date: r.date_start,
+            id: r.campaign_id,
+            name: r.campaign_name,
+            cost: num(r.spend),
+            impressions: num(r.impressions),
+            clicks: num(r.inline_link_clicks),
+            conversions: purchases(r.actions),
+            value: purchases(r.action_values),
+          });
+        }
+        after = body.paging?.next ? body.paging.cursors.after : "";
+      } while (after);
+      return rows;
+    },
+
+    async ga4(from, to) {
+      const body = await googlePost(
+        `https://analyticsdata.googleapis.com/v1beta/properties/${digits("PITTOL_GA4_PROPERTY_ID")}:runReport`,
+        {
+          dateRanges: [{ startDate: from, endDate: to }],
+          dimensions: [{ name: "date" }, { name: "sessionDefaultChannelGroup" }],
+          metrics: [{ name: "sessions" }, { name: "ecommercePurchases" }, { name: "purchaseRevenue" }],
+          limit: "100000",
+        },
+      );
+      return (body.rows ?? []).map(({ dimensionValues: [date, channel], metricValues: [sessions, purchases, revenue] }) => ({
+        date: date.value.replace(/^(\d{4})(\d\d)(\d\d)$/, "$1-$2-$3"),
+        channel: channel.value,
+        sessions: num(sessions.value),
+        purchases: num(purchases.value),
+        revenue: num(revenue.value),
+      }));
+    },
+  };
+}
+
+/* ---------- Resumo para a tela ---------- */
+
+export function getReport(db, range, now = Date.now()) {
+  const { current, previous } = periodFor(range, now);
+  const sync = new Map(db.prepare("SELECT * FROM pittol_sync").all().map((s) => [s.source, s]));
+  const covers = (source, { from, to }) => {
+    const s = sync.get(source);
+    return Boolean(s?.since && s.since <= from && s.through >= to);
+  };
+  const all = (sql, { from, to }) => db.prepare(sql).all({ from, to });
+  const when = "date BETWEEN :from AND :to";
+
+  const totals = (period) => {
+    const vtex = { orders: 0, revenue: 0, items: 0, pending: 0, pendingRevenue: 0, canceled: 0, canceledRevenue: 0 };
+    for (const r of all(`SELECT status, sum(orders) orders, sum(items) items, sum(cents) cents FROM pittol_vtex WHERE ${when} GROUP BY status`, period)) {
+      const group = orderGroup(r.status);
+      if (group === "approved") {
+        vtex.orders += r.orders;
+        vtex.items += r.items;
+        vtex.revenue += r.cents / 100;
+      } else {
+        vtex[group] += r.orders;
+        vtex[`${group}Revenue`] += r.cents / 100;
+      }
+    }
+    const ads = { google: null, meta: null };
+    for (const { channel, ...sums } of all(`
+      SELECT channel, sum(cost) cost, sum(impressions) impressions, sum(clicks) clicks, sum(conversions) conversions, sum(value) value
+      FROM pittol_ads WHERE ${when} GROUP BY channel`, period)) ads[channel] = sums;
+    const noAds = { cost: 0, impressions: 0, clicks: 0, conversions: 0, value: 0 };
+    const [ga4] = all(`
+      SELECT coalesce(sum(sessions), 0) sessions, coalesce(sum(purchases), 0) purchases, coalesce(sum(revenue), 0) revenue
+      FROM pittol_ga4 WHERE ${when}`, period);
+    // Sem todos os dias do período a soma enganaria: fica nula e a tela explica.
+    return {
+      vtex: covers("vtex", period) ? vtex : null,
+      google: covers("google", period) ? (ads.google ?? noAds) : null,
+      meta: covers("meta", period) ? (ads.meta ?? noAds) : null,
+      ga4: covers("ga4", period) ? ga4 : null,
+    };
+  };
+
+  const byDate = new Map(eachDay(current.from, current.to).map((date) => {
+    const has = (source, empty) => (covers(source, { from: date, to: date }) ? empty : null);
+    return [date, { date, revenue: has("vtex", 0), orders: has("vtex", 0), google: has("google", 0), meta: has("meta", 0), sessions: has("ga4", 0) }];
+  }));
+  for (const r of all(`SELECT date, status, sum(orders) orders, sum(cents) cents FROM pittol_vtex WHERE ${when} GROUP BY date, status`, current)) {
+    if (orderGroup(r.status) !== "approved") continue;
+    const day = byDate.get(r.date);
+    day.revenue += r.cents / 100;
+    day.orders += r.orders;
+  }
+  for (const r of all(`SELECT date, channel, sum(cost) cost FROM pittol_ads WHERE ${when} GROUP BY date, channel`, current)) byDate.get(r.date)[r.channel] = r.cost;
+  for (const r of all(`SELECT date, sum(sessions) sessions FROM pittol_ga4 WHERE ${when} GROUP BY date`, current)) byDate.get(r.date).sessions = r.sessions;
+
+  const payments = new Map();
+  for (const r of all(`SELECT payment, status, sum(orders) orders, sum(cents) cents FROM pittol_vtex WHERE ${when} GROUP BY payment, status`, current)) {
+    if (orderGroup(r.status) !== "approved") continue;
+    const p = payments.get(r.payment) ?? { name: r.payment, orders: 0, revenue: 0 };
+    p.orders += r.orders;
+    p.revenue += r.cents / 100;
+    payments.set(r.payment, p);
+  }
+
+  return {
+    current,
+    previous,
+    totals: totals(current),
+    before: totals(previous),
+    series: [...byDate.values()],
+    // O nome vem do dia mais recente: em SQLite, as colunas soltas acompanham o max().
+    campaigns: all(`
+      SELECT channel, campaign_id id, campaign name, max(date) lastDate, sum(cost) cost, sum(clicks) clicks,
+        sum(conversions) conversions, sum(value) value
+      FROM pittol_ads WHERE ${when} GROUP BY channel, campaign_id ORDER BY cost DESC, value DESC`, current),
+    traffic: all(`
+      SELECT channel name, sum(sessions) sessions, sum(purchases) purchases, sum(revenue) revenue
+      FROM pittol_ga4 WHERE ${when} GROUP BY channel ORDER BY sessions DESC`, current),
+    payments: [...payments.values()].sort((a, b) => b.revenue - a.revenue),
+  };
+}
+
+/* ---------- Serviço: agenda, coleta e entrega ---------- */
+
+export function createPittol({ db, env = process.env, collectors = createCollectors(env), clock = Date.now, log = console }) {
+  initPittol(db);
+  const state = (source) => db.prepare("SELECT * FROM pittol_sync WHERE source = ?").get(source);
+  const mark = (source, values) => {
+    db.prepare("INSERT OR IGNORE INTO pittol_sync (source) VALUES (?)").run(source);
+    for (const [column, value] of Object.entries(values)) {
+      db.prepare(`UPDATE pittol_sync SET ${column} = ? WHERE source = ?`).run(value, source);
+    }
+  };
+  const configured = (source) => REQUIRED[source].every((name) => env[name]);
+
+  async function collect(source) {
+    const yesterday = addDays(localDate(clock()), -1);
+    mark(source, { last_try: clock() });
+    try {
+      const through = state(source).through;
+      let from = through ? addDays(through < yesterday ? through : yesterday, 1 - RESYNC_DAYS) : addDays(yesterday, 1 - BACKFILL_DAYS);
+      while (from <= yesterday) {
+        const end = addDays(from, CHUNK_DAYS - 1);
+        const to = end < yesterday ? end : yesterday;
+        saveRange(db, source, from, to, await collectors[source](from, to));
+        from = addDays(to, 1);
+      }
+      mark(source, { last_ok: clock(), error: null });
+      log.log(`Pittol: ${source} atualizado até ${yesterday}.`);
+    } catch (error) {
+      mark(source, { error: error.message });
+      log.error(`Pittol: falha em ${source}: ${error.message}`);
+    }
+  }
+
+  let running = null;
+  /** Uma coleta por vez; quem chamar no meio recebe a que já está em curso. */
+  const sync = (sources) => {
+    running ??= Promise.all(sources.filter(configured).map(collect))
+      .catch((error) => log.error(error))
+      .finally(() => {
+        running = null;
+      });
+    return running;
+  };
+
+  const isDue = (source) => {
+    const now = clock();
+    const today = localDate(now);
+    const syncTime = Date.parse(today) - TZ_OFFSET + SYNC_HOUR * 3_600_000;
+    const s = state(source);
+    if (!s?.through) return true;
+    const lastDue = now >= syncTime ? syncTime : syncTime - DAY;
+    return (s.last_ok ?? 0) < lastDue;
+  };
+
+  return {
+    /** Confere a cada 10 minutos. Depois de uma falha, espera uma hora para tentar de novo. */
+    start() {
+      const check = (retryNow) => {
+        const due = SOURCES.filter((source) => isDue(source) && (retryNow || clock() - (state(source)?.last_try ?? 0) > RETRY_MS));
+        if (due.length) sync(due);
+      };
+      check(true);
+      const timer = setInterval(() => check(false), 600_000);
+      timer.unref();
+      return () => clearInterval(timer);
+    },
+    sync: () => sync(SOURCES),
+    isSyncing: () => running !== null,
+    lastTry: () => Math.max(0, ...SOURCES.map((source) => state(source)?.last_try ?? 0)),
+    report: (range) => ({
+      ...getReport(db, range, clock()),
+      syncing: running !== null,
+      sources: SOURCES.map((id) => {
+        const s = state(id);
+        return { id, configured: configured(id), since: s?.since ?? null, through: s?.through ?? null, lastOk: s?.last_ok ?? null, error: s?.error ?? null };
+      }),
+    }),
+  };
+}

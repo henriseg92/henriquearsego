@@ -9,8 +9,12 @@ const adminApi = (): Plugin => ({
   async configureServer(server) {
     const { createApi } = await import("./server/api.mjs");
     const { openDb } = await import("./server/db.mjs");
-    const env = loadEnv("development", __dirname, "ADMIN_");
-    const api = createApi({ db: openDb(path.resolve(__dirname, "data/dev.db")), password: env.ADMIN_PASSWORD });
+    const { createPittol } = await import("./server/pittol.mjs");
+    const env = loadEnv("development", __dirname, ["ADMIN_", "PITTOL_", "GOOGLE_"]);
+    const db = openDb(path.resolve(__dirname, "data/dev.db"));
+    const pittol = createPittol({ db, env });
+    const api = createApi({ db, password: env.ADMIN_PASSWORD, pittol, pittolPassword: env.PITTOL_PASSWORD });
+    pittol.start();
     server.middlewares.use((req, res, next) => {
       if (!req.url?.startsWith("/api/")) return next();
       api(req, res).catch(next);

@@ -7,8 +7,9 @@
     "dev": "vite",
     "build": "vite build && node scripts/prerender-blog.mjs",
     "start": "node server/index.mjs",
+    "google-token": "node --env-file=.env.local scripts/google-token.mjs",
     "lint": "eslint .",
-    "test": "vitest run && node --test server/server.test.mjs"
+    "test": "vitest run && node --test \"server/*.test.mjs\""
   },
   "engines": {
     "node": ">=22.13"

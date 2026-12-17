@@ -1,0 +1,164 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { createApi } from "./api.mjs";
+import { openDb } from "./db.mjs";
+import { createCollectors, createPittol, getReport, initPittol, orderGroup, periodFor, saveRange } from "./pittol.mjs";
+
+const NOW = Date.UTC(2026, 11, 17, 15); // 17/12/2026, 12h em Brasília
+const ENV = {
+  PITTOL_VTEX_ACCOUNT: "loja", PITTOL_VTEX_APP_KEY: "chave", PITTOL_VTEX_APP_TOKEN: "token-vtex",
+  PITTOL_GOOGLE_ADS_CUSTOMER_ID: "123-456-7890", GOOGLE_ADS_DEVELOPER_TOKEN: "dev",
+  GOOGLE_CLIENT_ID: "id", GOOGLE_CLIENT_SECRET: "segredo", GOOGLE_REFRESH_TOKEN: "refresh",
+  PITTOL_META_ACCOUNT_ID: "act_99", PITTOL_META_TOKEN: "token-meta", PITTOL_GA4_PROPERTY_ID: "55",
+};
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
+const quiet = { log() {}, error() {} };
+
+/** Simula as APIs e guarda o que foi pedido. */
+function fakeApis(answer) {
+  const calls = [];
+  const fetcher = async (url, init = {}) => {
+    calls.push({ url: new URL(url), init });
+    if (String(url).startsWith("https://oauth2.")) return json({ access_token: "acesso", expires_in: 3600 });
+    return answer(new URL(url), init, calls.length);
+  };
+  return { calls, collectors: createCollectors(ENV, { fetcher, retryDelay: 0 }) };
+}
+
+test("períodos terminam ontem e o mês compara os mesmos dias", () => {
+  assert.deepEqual(periodFor("1", NOW), { current: { from: "2026-12-16", to: "2026-12-16" }, previous: { from: "2026-12-15", to: "2026-12-15" } });
+  assert.deepEqual(periodFor("7", NOW), { current: { from: "2026-12-10", to: "2026-12-16" }, previous: { from: "2026-12-03", to: "2026-12-09" } });
+  assert.deepEqual(periodFor("month", NOW), { current: { from: "2026-12-01", to: "2026-12-16" }, previous: { from: "2026-11-01", to: "2026-11-16" } });
+  // Ontem foi 30/03: fevereiro termina antes.
+  assert.deepEqual(periodFor("month", Date.UTC(2027, 2, 31, 15)).previous, { from: "2027-02-01", to: "2027-02-28" });
+  // Às 22h de Brasília já é outro dia em UTC.
+  assert.equal(periodFor("1", Date.UTC(2026, 11, 18, 1)).current.to, "2026-12-16");
+});
+
+test("VTEX: pagina, usa o dia de Brasília e soma sem guardar clientes", async () => {
+  const order = (status, totalValue, paymentNames = "Pix") => ({ orderId: "1", clientName: "Fulano", status, totalValue, totalItems: 2, paymentNames });
+  const { calls, collectors } = fakeApis((url) =>
+    url.searchParams.get("page") === "1"
+      ? json({ list: [order("invoiced", 10_050), order("invoiced", 5_000)], paging: { pages: 2 } })
+      : json({ list: [order("canceled", 900, null)], paging: { pages: 2 } }));
+  const rows = await collectors.vtex("2026-12-16", "2026-12-16");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url.searchParams.get("f_creationDate"), "creationDate:[2026-12-16T03:00:00.000Z TO 2026-12-17T02:59:59.999Z]");
+  assert.deepEqual(rows, [
+    { date: "2026-12-16", status: "invoiced", payment: "Pix", orders: 2, items: 4, cents: 15_050 },
+    { date: "2026-12-16", status: "canceled", payment: "Não informado", orders: 1, items: 2, cents: 900 },
+  ]);
+});
+
+test("Google Ads e GA4 convertem as respostas e dividem o mesmo acesso", async () => {
+  const { calls, collectors } = fakeApis((url) =>
+    url.hostname.startsWith("googleads")
+      ? json([{ results: [{ campaign: { id: "7", name: "PMax" }, segments: { date: "2026-12-16" }, metrics: { costMicros: "1328455213", impressions: "10", clicks: "5", conversions: 1.5, conversionsValue: 99.9 } }] }, {}])
+      : json({ rows: [{ dimensionValues: [{ value: "20261216" }, { value: "Direct" }], metricValues: [{ value: "12" }, { value: "1" }, { value: "50.5" }] }] }));
+  assert.deepEqual(await collectors.google("2026-12-16", "2026-12-16"), [
+    { date: "2026-12-16", id: "7", name: "PMax", cost: 1328.455213, impressions: 10, clicks: 5, conversions: 1.5, value: 99.9 },
+  ]);
+  assert.deepEqual(await collectors.ga4("2026-12-16", "2026-12-16"), [
+    { date: "2026-12-16", channel: "Direct", sessions: 12, purchases: 1, revenue: 50.5 },
+  ]);
+  assert.match(calls[1].url.pathname, /customers\/1234567890\//);
+  assert.equal(calls.filter((c) => c.url.hostname.startsWith("oauth2")).length, 1);
+});
+
+test("Meta: segue as páginas e não põe o token no endereço", async () => {
+  const row = (id) => ({ date_start: "2026-12-16", campaign_id: id, campaign_name: id, spend: "10.5", impressions: "9", inline_link_clicks: "3", actions: [{ action_type: "purchase", value: "8" }, { action_type: "omni_purchase", value: "2" }], action_values: [{ action_type: "omni_purchase", value: "300.4" }] });
+  const { calls, collectors } = fakeApis((url) =>
+    url.searchParams.get("after") ? json({ data: [row("b")], paging: { cursors: { after: "z" } } })
+      : json({ data: [row("a")], paging: { next: "https://x", cursors: { after: "p2" } } }));
+  const rows = await collectors.meta("2026-12-16", "2026-12-16");
+  assert.deepEqual(rows.map((r) => [r.id, r.cost, r.conversions, r.value]), [["a", 10.5, 2, 300.4], ["b", 10.5, 2, 300.4]]);
+  assert.ok(calls.every((c) => !c.url.href.includes("token-meta") && c.url.pathname.includes("/act_99/")));
+});
+
+test("repete quando a API está ocupada e explica o erro definitivo", async () => {
+  const busy = fakeApis((url, init, n) => (n === 1 ? json({}, 429) : json({ list: [], paging: { pages: 0 } })));
+  assert.deepEqual(await busy.collectors.vtex("2026-12-16", "2026-12-16"), []);
+  const denied = fakeApis(() => json({ error: { message: "Token inválido" } }, 400));
+  await assert.rejects(denied.collectors.meta("2026-12-16", "2026-12-16"), /respondeu 400\. Token inválido/);
+  assert.equal(denied.calls.length, 1);
+});
+
+test("primeira coleta busca 180 dias; as seguintes refazem 14 e uma falha preserva os dados", async () => {
+  const db = openDb(":memory:");
+  let now = NOW;
+  let broken = false;
+  const ranges = [];
+  const collectors = {
+    async meta(from, to) {
+      if (broken) throw new Error("fora do ar");
+      ranges.push([from, to]);
+      return [{ date: to, id: "1", name: "C", cost: 10, impressions: 1, clicks: 1, conversions: 1, value: 20 }];
+    },
+  };
+  const env = { PITTOL_META_ACCOUNT_ID: "1", PITTOL_META_TOKEN: "t" };
+  const service = createPittol({ db, env, collectors, clock: () => now, log: quiet });
+  await service.sync();
+  assert.equal(ranges.length, 6);
+  assert.deepEqual([ranges[0][0], ranges.at(-1)[1]], ["2026-06-20", "2026-12-16"]);
+
+  now += 86_400_000;
+  await service.sync();
+  assert.deepEqual(ranges.slice(6), [["2026-12-03", "2026-12-17"]]);
+
+  broken = true;
+  now += 86_400_000;
+  await service.sync();
+  const { sources, totals } = service.report("7");
+  const meta = sources.find((s) => s.id === "meta");
+  assert.equal(meta.error, "fora do ar");
+  assert.equal(meta.through, "2026-12-17");
+  // Falta o dia 18: melhor não somar do que somar incompleto.
+  assert.equal(totals.meta, null);
+  assert.equal(sources.find((s) => s.id === "vtex").configured, false);
+});
+
+test("resumo separa pedidos aprovados, pendentes e cancelados", () => {
+  const db = openDb(":memory:");
+  initPittol(db);
+  const row = (date, status, orders, cents) => ({ date, status, payment: "Pix", orders, items: orders, cents });
+  saveRange(db, "vtex", "2026-12-03", "2026-12-16", [
+    row("2026-12-09", "invoiced", 1, 5_000),
+    row("2026-12-10", "invoiced", 2, 20_000),
+    row("2026-12-10", "payment-pending", 1, 700),
+    row("2026-12-16", "handling", 1, 10_000),
+    row("2026-12-16", "canceled", 3, 900),
+  ]);
+  const ad = (date, name, cost) => ({ date, id: "1", name, cost, impressions: 1, clicks: 1, conversions: 1, value: 1 });
+  saveRange(db, "google", "2026-12-10", "2026-12-16", [ad("2026-12-10", "Nome antigo", 5), ad("2026-12-16", "Nome novo", 7)]);
+
+  const r = getReport(db, "7", NOW);
+  assert.deepEqual(r.totals.vtex, { orders: 3, revenue: 300, items: 3, pending: 1, pendingRevenue: 7, canceled: 3, canceledRevenue: 9 });
+  assert.equal(r.before.vtex.revenue, 50);
+  assert.equal(r.totals.google.cost, 12);
+  assert.equal(r.before.google, null);
+  assert.equal(r.series.length, 7);
+  assert.deepEqual(r.series[0], { date: "2026-12-10", revenue: 200, orders: 2, google: 5, meta: null, sessions: null });
+  assert.equal(r.campaigns[0].name, "Nome novo");
+  assert.equal(orderGroup("ready-for-handling"), "approved");
+});
+
+test("a senha da Pittol não abre o /admin, nem o contrário", async () => {
+  const db = openDb(":memory:");
+  const pittol = createPittol({ db, env: {}, collectors: {}, log: quiet });
+  const server = createServer(createApi({ db, password: "mesma-senha", pittol, pittolPassword: "mesma-senha" }));
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  const login = async (area) =>
+    (await fetch(`${base}/${area}/login`, { method: "POST", body: '{"password":"mesma-senha"}' })).headers.get("set-cookie").split(";")[0];
+  const open = async (path, cookie) => (await fetch(`${base}/${path}`, { headers: { cookie } })).status;
+
+  const client = await login("pittol");
+  const admin = await login("admin");
+  assert.equal(await open("pittol/report?range=month", client), 200);
+  assert.equal(await open("pittol/report", ""), 401);
+  assert.equal(await open("pittol/report", admin.replace("ha_admin", "ha_pittol")), 401);
+  assert.equal(await open("admin/stats", client.replace("ha_pittol", "ha_admin")), 401);
+  assert.equal((await fetch(`${base}/pittol/refresh`, { method: "POST" })).status, 401);
+  server.close();
+});
