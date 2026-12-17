@@ -538,11 +538,11 @@ export function getReport(db, range, now = Date.now()) {
       FROM pittol_active_ads a JOIN history h USING (ad_id) JOIN pittol_ad_days d USING (ad_id)
       WHERE d.date <= :to
       GROUP BY a.ad_id HAVING sum(CASE WHEN d.date >= :week THEN d.cost ELSE 0 END) > 0
-    `).all({ from: current.from, to: current.to, week }).map(({ first, lastSale, ...ad }) => ({
-      ...ad,
-      // Dias completos depois da última venda ou, se nunca vendeu, desde o primeiro gasto.
-      daysWithoutSales: daysBetween(lastSale ? addDays(lastSale, 1) : first, current.to),
-    }));
+    `).all({ from: current.from, to: current.to, week }).map(({ first, lastSale, ...ad }) => {
+      // Dia seguinte ao da última venda ou, se nunca vendeu, o do primeiro gasto.
+      const noSalesSince = lastSale ? addDays(lastSale, 1) : first;
+      return { ...ad, noSalesSince, daysWithoutSales: daysBetween(noSalesSince, current.to) };
+    });
     const stopped = (ad) => ad.daysWithoutSales >= NO_SALES_DAYS;
     return {
       noSales: rows.filter(stopped).sort((a, b) => b.costWithoutSales - a.costWithoutSales),

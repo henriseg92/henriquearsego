@@ -114,7 +114,10 @@ test("criativos: separa os parados há 7 dias dos de ROAS abaixo de 7", () => {
   ]);
   saveActiveAds(db, ["vendeu-ha-7", "vendeu-ha-6", "nunca-7", "nunca-6", "roas-7", "sem-veicular"].map((id) => ({ id, name: id, campaign: "C", image: "", link: "" })));
   const { noSales, lowRoas } = getReport(db, "7", NOW).creatives;
-  assert.deepEqual(noSales.map((a) => [a.id, a.daysWithoutSales, a.costWithoutSales]), [["vendeu-ha-7", 7, 4], ["nunca-7", 7, 3]]);
+  assert.deepEqual(noSales.map((a) => [a.id, a.noSalesSince, a.daysWithoutSales, a.costWithoutSales]), [
+    ["vendeu-ha-7", "2026-12-10", 7, 4],
+    ["nunca-7", "2026-12-10", 7, 3],
+  ]);
   assert.deepEqual(lowRoas.map((a) => [a.id, a.cost, a.value]), [["vendeu-ha-6", 25, 90], ["nunca-6", 3, 0]]);
   // A lista de parados não depende do período; a de ROAS, sim.
   const yesterday = getReport(db, "1", NOW).creatives;

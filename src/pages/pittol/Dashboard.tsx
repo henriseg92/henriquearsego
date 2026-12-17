@@ -311,16 +311,21 @@ const CreativeColumn = ({ title, hint, empty, ads, children }: {
   );
 };
 
-const Creatives = ({ noSales, lowRoas }: NonNullable<Report["creatives"]>) => (
+const Creatives = ({ noSales, lowRoas, current }: NonNullable<Report["creatives"]> & Pick<Report, "current">) => (
   <div className="grid items-start gap-4 lg:grid-cols-2">
     <CreativeColumn
       title="Criativos há 7 dias ou mais sem vendas"
-      hint="Ativos no Meta e com gasto nos últimos 7 dias. Não muda com o período escolhido. Do maior gasto sem vendas para o menor."
+      hint="Ativos no Meta e com gasto nos últimos 7 dias. O gasto soma todos os dias desde a última venda, então não muda com o período escolhido. Para comparar com o Meta, use as datas do cartão."
       empty="Nenhum criativo ativo está há 7 dias ou mais sem vendas."
       ads={noSales}
     >
       {(ad) => (
-        <CreativeCard key={ad.id} ad={ad} highlight={`${ad.daysWithoutSales} dias sem vendas`} facts={[["Gasto sem vendas", cents(ad.costWithoutSales)]]} />
+        <CreativeCard
+          key={ad.id}
+          ad={ad}
+          highlight={`${ad.daysWithoutSales} dias sem vendas`}
+          facts={[[`Gasto de ${period({ from: ad.noSalesSince, to: current.to })}`, cents(ad.costWithoutSales)]]}
+        />
       )}
     </CreativeColumn>
     <CreativeColumn
@@ -444,7 +449,7 @@ const Content = ({ report }: { report: Report }) => {
         </Panel>
       )}
 
-      {report.creatives && <Creatives {...report.creatives} />}
+      {report.creatives && <Creatives {...report.creatives} current={report.current} />}
       {totals.vtex && <Orders vtex={totals.vtex} payments={report.payments} />}
       {report.campaigns.length > 0 && <Campaigns campaigns={report.campaigns} />}
 

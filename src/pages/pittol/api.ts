@@ -38,6 +38,7 @@ export type Creative = {
   campaign: string;
   image: string;
   link: string;
+  noSalesSince: string;
   daysWithoutSales: number;
   costWithoutSales: number;
   cost: number;
