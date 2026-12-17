@@ -84,6 +84,29 @@ test("repete quando a API está ocupada e explica o erro definitivo", async () =
   assert.equal(denied.calls.length, 1);
 });
 
+test("VTEX: separa chave errada, falta de permissão e chaves trocadas", async () => {
+  const collect = (authStatus, env = {}) => {
+    const fetcher = async (url) =>
+      String(url).includes("/apptoken/login") ? json({ authStatus }, authStatus === "Success" ? 200 : 401) : json({ title: "Unauthorized" }, 401);
+    return createCollectors({ ...ENV, ...env }, { fetcher, retryDelay: 0 }).vtex("2026-12-16", "2026-12-16");
+  };
+  await assert.rejects(collect("WrongCredentials"), /não reconheceu o par/);
+  await assert.rejects(collect("Success"), /não tem permissão para ver pedidos/);
+  await assert.rejects(collect("Outro"), /respondeu 401/);
+  await assert.rejects(collect("WrongCredentials", { PITTOL_VTEX_APP_TOKEN: "vtexappkey-loja-X" }), /trocadas/);
+});
+
+test("ignora espaços e aspas colados junto com a chave", async () => {
+  let headers;
+  const fetcher = async (url, init) => {
+    headers = init.headers;
+    return json({ list: [], paging: { pages: 0 } });
+  };
+  const env = { ...ENV, PITTOL_VTEX_APP_KEY: ' "chave"\n', PITTOL_VTEX_APP_TOKEN: " token-vtex " };
+  await createCollectors(env, { fetcher }).vtex("2026-12-16", "2026-12-16");
+  assert.deepEqual([headers["x-vtex-api-appkey"], headers["x-vtex-api-apptoken"]], ["chave", "token-vtex"]);
+});
+
 test("primeira coleta busca 180 dias; as seguintes refazem 14 e uma falha preserva os dados", async () => {
   const db = openDb(":memory:");
   let now = NOW;

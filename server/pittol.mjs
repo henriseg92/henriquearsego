@@ -157,6 +157,10 @@ export function saveRange(db, source, from, to, rows) {
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const num = (value) => Number(value) || 0;
 
+/** Tira espaços, quebras de linha e aspas que costumam vir junto ao colar uma chave. */
+const cleanEnv = (env) =>
+  Object.fromEntries(Object.entries(env).map(([name, value]) => [name, String(value ?? "").trim().replace(/^(["'])(.*)\1$/, "$2").trim()]));
+
 function apiMessage(body) {
   const error = (Array.isArray(body) ? body[0] : body)?.error;
   const detail = error?.details?.flatMap((d) => d.errors ?? []).map((e) => e.message).find(Boolean);
@@ -183,13 +187,36 @@ async function fetchJson(fetcher, url, init, retryDelay) {
       await wait(retryDelay * 2 ** attempt);
       continue;
     }
-    throw new Error(`${new URL(url).hostname} respondeu ${response.status}. ${apiMessage(body)}`.trim().slice(0, 300));
+    const error = new Error(`${new URL(url).hostname} respondeu ${response.status}. ${apiMessage(body)}`.trim().slice(0, 300));
+    throw Object.assign(error, { status: response.status, body });
   }
 }
 
-export function createCollectors(env, { fetcher = fetch, retryDelay = 1000 } = {}) {
+export function createCollectors(rawEnv, { fetcher = fetch, retryDelay = 1000 } = {}) {
+  const env = cleanEnv(rawEnv);
   const call = (url, init) => fetchJson(fetcher, url, init, retryDelay);
   const digits = (name) => env[name].replace(/\D/g, "");
+
+  const vtexHost = `https://${env.PITTOL_VTEX_ACCOUNT}.vtexcommercestable.com.br`;
+  /** A VTEX dá o mesmo 401 para chave errada e para falta de permissão. O login de chaves separa os dois casos. */
+  async function explainVtex(error) {
+    if (error.status !== 401 && error.status !== 403) return error;
+    if (/^vtexappkey-/.test(env.PITTOL_VTEX_APP_TOKEN)) {
+      return new Error("As chaves da VTEX estão trocadas: a que começa com vtexappkey- vai em PITTOL_VTEX_APP_KEY.");
+    }
+    const status = await call(`${vtexHost}/api/vtexid/apptoken/login?an=${env.PITTOL_VTEX_ACCOUNT}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ appkey: env.PITTOL_VTEX_APP_KEY, apptoken: env.PITTOL_VTEX_APP_TOKEN }),
+    }).then((body) => body.authStatus, (e) => e.body?.authStatus);
+    if (status === "WrongCredentials") {
+      return new Error("A VTEX não reconheceu o par de chaves. Confira PITTOL_VTEX_APP_KEY e PITTOL_VTEX_APP_TOKEN, e se a chave está ativa.");
+    }
+    if (status === "Success") {
+      return new Error("A VTEX reconheceu a chave, mas ela não tem permissão para ver pedidos. Adicione um perfil com acesso ao OMS.");
+    }
+    return error;
+  }
 
   let google = null;
   async function googleToken() {
@@ -227,12 +254,14 @@ export function createCollectors(env, { fetcher = fetch, retryDelay = 1000 } = {
             per_page: "100",
             page: String(page),
           });
-          const body = await call(`https://${env.PITTOL_VTEX_ACCOUNT}.vtexcommercestable.com.br/api/oms/pvt/orders?${query}`, {
+          const body = await call(`${vtexHost}/api/oms/pvt/orders?${query}`, {
             headers: {
               accept: "application/json",
               "x-vtex-api-appkey": env.PITTOL_VTEX_APP_KEY,
               "x-vtex-api-apptoken": env.PITTOL_VTEX_APP_TOKEN,
             },
+          }).catch(async (error) => {
+            throw await explainVtex(error);
           });
           if (!Array.isArray(body.list) || !body.paging) throw new Error("A VTEX respondeu em um formato inesperado.");
           pages = body.paging.pages;
@@ -427,7 +456,8 @@ export function createPittol({ db, env = process.env, collectors = createCollect
       db.prepare(`UPDATE pittol_sync SET ${column} = ? WHERE source = ?`).run(value, source);
     }
   };
-  const configured = (source) => REQUIRED[source].every((name) => env[name]);
+  const filled = cleanEnv(env);
+  const configured = (source) => REQUIRED[source].every((name) => filled[name]);
 
   async function collect(source) {
     const yesterday = addDays(localDate(clock()), -1);
