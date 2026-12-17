@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { createApi } from "./api.mjs";
 import { openDb } from "./db.mjs";
-import { createCollectors, createPittol, getReport, initPittol, orderGroup, periodFor, saveRange, trafficChannel } from "./pittol.mjs";
+import { createCollectors, createPittol, getReport, initPittol, orderGroup, periodFor, saveActiveAds, saveRange, trafficChannel } from "./pittol.mjs";
 
 const NOW = Date.UTC(2026, 11, 17, 15); // 17/12/2026, 12h em Brasília
 const ENV = {
@@ -81,6 +81,47 @@ test("Meta: segue as páginas e não põe o token no endereço", async () => {
   assert.ok(calls.every((c) => !c.url.href.includes("token-meta") && c.url.pathname.includes("/act_99/")));
 });
 
+test("criativos: lê os ativos, descarta conjunto encerrado e endereço que não é https", async () => {
+  const ad = (id, extra) => ({ id, name: `Anúncio ${id}`, campaign: { name: "C" }, creative: { thumbnail_url: "https://img/1" }, preview_shareable_link: "https://fb.me/1", ...extra });
+  const { calls, collectors } = fakeApis((url) =>
+    url.pathname.endsWith("/ads")
+      ? json({ data: [ad("1"), ad("2", { adset: { end_time: "2026-12-13T00:00:00-0300" } }), ad("3", { adset: { end_time: "2026-12-31T00:00:00-0300" }, creative: { thumbnail_url: "javascript:x", image_url: "https://img/3" }, preview_shareable_link: undefined })] })
+      : json({ data: [{ date_start: "2026-12-16", ad_id: "1", spend: "2.5", actions: [{ action_type: "omni_purchase", value: "1" }], action_values: [{ action_type: "omni_purchase", value: "80" }] }, { date_start: "2026-12-16", ad_id: "2", spend: "1" }] }));
+  assert.deepEqual(await collectors.activeAds(NOW), [
+    { id: "1", name: "Anúncio 1", campaign: "C", image: "https://img/1", link: "https://fb.me/1" },
+    { id: "3", name: "Anúncio 3", campaign: "C", image: "https://img/3", link: "" },
+  ]);
+  assert.equal(calls[0].url.searchParams.get("effective_status"), '["ACTIVE"]');
+  assert.deepEqual(await collectors.creatives("2026-12-16", "2026-12-16"), [
+    { date: "2026-12-16", id: "1", cost: 2.5, conversions: 1, value: 80 },
+    { date: "2026-12-16", id: "2", cost: 1, conversions: 0, value: 0 },
+  ]);
+});
+
+test("criativos: separa os parados há 7 dias dos de ROAS abaixo de 7", () => {
+  const db = openDb(":memory:");
+  initPittol(db);
+  const row = (id, date, cost, conversions = 0, value = 0) => ({ id, date: `2026-12-${date}`, cost, conversions, value });
+  assert.equal(getReport(db, "7", NOW).creatives, null);
+  saveRange(db, "creatives", "2026-12-01", "2026-12-16", [
+    row("vendeu-ha-7", "09", 5, 1, 90), row("vendeu-ha-7", "16", 4),
+    row("vendeu-ha-6", "10", 5, 1, 90), row("vendeu-ha-6", "16", 20),
+    row("nunca-7", "10", 1), row("nunca-7", "16", 2),
+    row("nunca-6", "11", 3),
+    row("roas-7", "16", 10, 1, 70),
+    row("sem-veicular", "02", 50),
+    row("pausado", "10", 50), row("pausado", "16", 50),
+  ]);
+  saveActiveAds(db, ["vendeu-ha-7", "vendeu-ha-6", "nunca-7", "nunca-6", "roas-7", "sem-veicular"].map((id) => ({ id, name: id, campaign: "C", image: "", link: "" })));
+  const { noSales, lowRoas } = getReport(db, "7", NOW).creatives;
+  assert.deepEqual(noSales.map((a) => [a.id, a.daysWithoutSales, a.costWithoutSales]), [["vendeu-ha-7", 7, 4], ["nunca-7", 7, 3]]);
+  assert.deepEqual(lowRoas.map((a) => [a.id, a.cost, a.value]), [["vendeu-ha-6", 25, 90], ["nunca-6", 3, 0]]);
+  // A lista de parados não depende do período; a de ROAS, sim.
+  const yesterday = getReport(db, "1", NOW).creatives;
+  assert.equal(yesterday.noSales.length, 2);
+  assert.deepEqual(yesterday.lowRoas.map((a) => [a.id, a.cost]), [["vendeu-ha-6", 20]]);
+});
+
 test("repete quando a API está ocupada e explica o erro definitivo", async () => {
   const busy = fakeApis((url, init, n) => (n === 1 ? json({}, 429) : json({ list: [], paging: { pages: 0 } })));
   assert.deepEqual(await busy.collectors.vtex("2026-12-16", "2026-12-16"), []);
@@ -118,6 +159,8 @@ test("primeira coleta busca 180 dias; as seguintes refazem 14 e uma falha preser
   let broken = false;
   const ranges = [];
   const collectors = {
+    activeAds: async () => [],
+    creatives: async () => [],
     async meta(from, to) {
       if (broken) throw new Error("fora do ar");
       ranges.push([from, to]);

@@ -5,6 +5,7 @@ const DAY = 86_400_000;
 const TZ_OFFSET = -3 * 3_600_000; // Brasília, sem horário de verão.
 const SYNC_HOUR = 6;
 const BACKFILL_DAYS = 180; // Cobre o período de 90 dias e o anterior a ele.
+const CREATIVES_BACKFILL_DAYS = 90; // Por anúncio são muito mais linhas, e a tela não compara com o período anterior.
 const RESYNC_DAYS = 14; // Pedidos são cancelados e conversões são atribuídas dias depois.
 const CHUNK_DAYS = 30;
 const RETRY_MS = 3_600_000;
@@ -12,7 +13,10 @@ const RETRY_MS = 3_600_000;
 const GOOGLE_ADS_API = "https://googleads.googleapis.com/v26";
 const META_API = "https://graph.facebook.com/v27.0";
 
-export const SOURCES = ["vtex", "google", "meta", "ga4"];
+const NO_SALES_DAYS = 7;
+const LOW_ROAS = 7;
+
+export const SOURCES = ["vtex", "google", "meta", "creatives", "ga4"];
 export const RANGES = new Set(["1", "7", "30", "month", "90"]);
 
 const REQUIRED = {
@@ -25,6 +29,7 @@ const REQUIRED = {
     "GOOGLE_REFRESH_TOKEN",
   ],
   meta: ["PITTOL_META_ACCOUNT_ID", "PITTOL_META_TOKEN"],
+  creatives: ["PITTOL_META_ACCOUNT_ID", "PITTOL_META_TOKEN"],
   ga4: ["PITTOL_GA4_PROPERTY_ID", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"],
 };
 
@@ -100,6 +105,22 @@ export function initPittol(db) {
       value REAL NOT NULL,
       PRIMARY KEY (channel, date, campaign_id)
     ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS pittol_ad_days (
+      date TEXT NOT NULL,
+      ad_id TEXT NOT NULL,
+      cost REAL NOT NULL,
+      conversions REAL NOT NULL,
+      value REAL NOT NULL,
+      PRIMARY KEY (ad_id, date)
+    ) WITHOUT ROWID;
+    -- Só os anúncios ativos na última coleta.
+    CREATE TABLE IF NOT EXISTS pittol_active_ads (
+      ad_id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      campaign TEXT NOT NULL,
+      image TEXT NOT NULL,
+      link TEXT NOT NULL
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS pittol_traffic (
       date TEXT NOT NULL,
       channel TEXT NOT NULL,
@@ -141,6 +162,11 @@ const STORE = {
   },
   google: { clear: "DELETE FROM pittol_ads WHERE channel = 'google' AND date BETWEEN ? AND ?", insert: ADS_INSERT, row: adsRow("google") },
   meta: { clear: "DELETE FROM pittol_ads WHERE channel = 'meta' AND date BETWEEN ? AND ?", insert: ADS_INSERT, row: adsRow("meta") },
+  creatives: {
+    clear: "DELETE FROM pittol_ad_days WHERE date BETWEEN ? AND ?",
+    insert: "INSERT INTO pittol_ad_days VALUES (?, ?, ?, ?, ?)",
+    row: (r) => [r.date, r.id, r.cost, r.conversions, r.value],
+  },
   ga4: {
     clear: "DELETE FROM pittol_traffic WHERE date BETWEEN ? AND ?",
     insert: "INSERT INTO pittol_traffic VALUES (?, ?, ?, ?, ?, ?)",
@@ -162,6 +188,20 @@ export function saveRange(db, source, from, to, rows) {
         since = min(coalesce(since, excluded.since), excluded.since),
         through = max(coalesce(through, excluded.through), excluded.through)
     `).run(source, from, to);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/** Troca a lista de anúncios ativos pela recém-coletada. */
+export function saveActiveAds(db, ads) {
+  db.exec("BEGIN");
+  try {
+    db.exec("DELETE FROM pittol_active_ads");
+    const statement = db.prepare("INSERT INTO pittol_active_ads VALUES (?, ?, ?, ?, ?)");
+    for (const ad of ads) statement.run(ad.id, ad.name, ad.campaign, ad.image, ad.link);
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -257,6 +297,26 @@ export function createCollectors(rawEnv, { fetcher = fetch, retryDelay = 1000 } 
       body: JSON.stringify(body),
     });
 
+  /** Todas as páginas de uma consulta à conta de anúncios do Meta. */
+  async function metaList(edge, params) {
+    const rows = [];
+    let after = "";
+    do {
+      const query = new URLSearchParams({ ...params, ...(after && { after }) });
+      const body = await call(`${META_API}/act_${digits("PITTOL_META_ACCOUNT_ID")}/${edge}?${query}`, {
+        headers: { authorization: `Bearer ${env.PITTOL_META_TOKEN}` },
+      });
+      if (!Array.isArray(body.data)) throw new Error("O Meta respondeu em um formato inesperado.");
+      rows.push(...body.data);
+      after = body.paging?.next ? body.paging.cursors.after : "";
+    } while (after);
+    return rows;
+  }
+  const metaByDay = (level, fields, from, to) =>
+    metaList("insights", { level, time_increment: "1", time_range: JSON.stringify({ since: from, until: to }), fields, limit: "200" });
+  const metaPurchases = (list) => num(list?.find((a) => a.action_type === "omni_purchase")?.value);
+  const https = (url) => (/^https:\/\//.test(url ?? "") ? url : "");
+
   return {
     async vtex(from, to) {
       const rows = new Map();
@@ -326,37 +386,46 @@ export function createCollectors(rawEnv, { fetcher = fetch, retryDelay = 1000 } 
     },
 
     async meta(from, to) {
-      const purchases = (list) => num(list?.find((a) => a.action_type === "omni_purchase")?.value);
-      const rows = [];
-      let after = "";
-      do {
-        const query = new URLSearchParams({
-          level: "campaign",
-          time_increment: "1",
-          time_range: JSON.stringify({ since: from, until: to }),
-          fields: "campaign_id,campaign_name,spend,impressions,inline_link_clicks,actions,action_values",
-          limit: "200",
-          ...(after && { after }),
-        });
-        const body = await call(`${META_API}/act_${digits("PITTOL_META_ACCOUNT_ID")}/insights?${query}`, {
-          headers: { authorization: `Bearer ${env.PITTOL_META_TOKEN}` },
-        });
-        if (!Array.isArray(body.data)) throw new Error("O Meta respondeu em um formato inesperado.");
-        for (const r of body.data) {
-          rows.push({
-            date: r.date_start,
-            id: r.campaign_id,
-            name: r.campaign_name,
-            cost: num(r.spend),
-            impressions: num(r.impressions),
-            clicks: num(r.inline_link_clicks),
-            conversions: purchases(r.actions),
-            value: purchases(r.action_values),
-          });
-        }
-        after = body.paging?.next ? body.paging.cursors.after : "";
-      } while (after);
-      return rows;
+      const fields = "campaign_id,campaign_name,spend,impressions,inline_link_clicks,actions,action_values";
+      return (await metaByDay("campaign", fields, from, to)).map((r) => ({
+        date: r.date_start,
+        id: r.campaign_id,
+        name: r.campaign_name,
+        cost: num(r.spend),
+        impressions: num(r.impressions),
+        clicks: num(r.inline_link_clicks),
+        conversions: metaPurchases(r.actions),
+        value: metaPurchases(r.action_values),
+      }));
+    },
+
+    async creatives(from, to) {
+      return (await metaByDay("ad", "ad_id,spend,actions,action_values", from, to)).map((r) => ({
+        date: r.date_start,
+        id: r.ad_id,
+        cost: num(r.spend),
+        conversions: metaPurchases(r.actions),
+        value: metaPurchases(r.action_values),
+      }));
+    },
+
+    /** Anúncios ativos com a imagem. O Meta mantém como ativo o conjunto que já passou da data de fim: esses ficam fora. */
+    async activeAds(now = Date.now()) {
+      const ads = await metaList("ads", {
+        effective_status: JSON.stringify(["ACTIVE"]),
+        fields:
+          "id,name,campaign{name},adset{end_time},preview_shareable_link,creative.thumbnail_width(480).thumbnail_height(480){thumbnail_url,image_url}",
+        limit: "50",
+      });
+      return ads
+        .filter((ad) => !(Date.parse(ad.adset?.end_time) < now))
+        .map((ad) => ({
+          id: ad.id,
+          name: ad.name ?? "",
+          campaign: ad.campaign?.name ?? "",
+          image: https(ad.creative?.thumbnail_url) || https(ad.creative?.image_url),
+          link: https(ad.preview_shareable_link),
+        }));
     },
 
     async ga4(from, to) {
@@ -452,9 +521,39 @@ export function getReport(db, range, now = Date.now()) {
     payments.set(r.payment, p);
   }
 
+  /** Anúncios do Meta ativos e com gasto nos últimos 7 dias: os que pararam de vender e os de retorno baixo no período. */
+  const creatives = () => {
+    if (!covers("creatives", current)) return null;
+    const week = addDays(current.to, 1 - NO_SALES_DAYS);
+    const rows = db.prepare(`
+      WITH history AS (
+        SELECT ad_id, min(date) first, max(CASE WHEN conversions > 0 THEN date END) last_sale
+        FROM pittol_ad_days WHERE date <= :to AND (cost > 0 OR conversions > 0) GROUP BY ad_id
+      )
+      SELECT a.ad_id id, a.name, a.campaign, a.image, a.link, h.first, h.last_sale lastSale,
+        sum(CASE WHEN d.date > coalesce(h.last_sale, '') THEN d.cost ELSE 0 END) costWithoutSales,
+        sum(CASE WHEN d.date >= :from THEN d.cost ELSE 0 END) cost,
+        sum(CASE WHEN d.date >= :from THEN d.conversions ELSE 0 END) conversions,
+        sum(CASE WHEN d.date >= :from THEN d.value ELSE 0 END) value
+      FROM pittol_active_ads a JOIN history h USING (ad_id) JOIN pittol_ad_days d USING (ad_id)
+      WHERE d.date <= :to
+      GROUP BY a.ad_id HAVING sum(CASE WHEN d.date >= :week THEN d.cost ELSE 0 END) > 0
+    `).all({ from: current.from, to: current.to, week }).map(({ first, lastSale, ...ad }) => ({
+      ...ad,
+      // Dias completos depois da última venda ou, se nunca vendeu, desde o primeiro gasto.
+      daysWithoutSales: daysBetween(lastSale ? addDays(lastSale, 1) : first, current.to),
+    }));
+    const stopped = (ad) => ad.daysWithoutSales >= NO_SALES_DAYS;
+    return {
+      noSales: rows.filter(stopped).sort((a, b) => b.costWithoutSales - a.costWithoutSales),
+      lowRoas: rows.filter((ad) => !stopped(ad) && ad.cost > 0 && ad.value / ad.cost < LOW_ROAS).sort((a, b) => b.cost - a.cost),
+    };
+  };
+
   return {
     current,
     previous,
+    creatives: creatives(),
     totals: totals(current),
     before: totals(previous),
     series: [...byDate.values()],
@@ -493,8 +592,9 @@ export function createPittol({ db, env = process.env, collectors = createCollect
     const yesterday = addDays(localDate(clock()), -1);
     mark(source, { last_try: clock() });
     try {
+      if (source === "creatives") saveActiveAds(db, await collectors.activeAds(clock()));
       const through = state(source).through;
-      let from = through ? addDays(through < yesterday ? through : yesterday, 1 - RESYNC_DAYS) : addDays(yesterday, 1 - BACKFILL_DAYS);
+      let from = through ? addDays(through < yesterday ? through : yesterday, 1 - RESYNC_DAYS) : addDays(yesterday, 1 - (source === "creatives" ? CREATIVES_BACKFILL_DAYS : BACKFILL_DAYS));
       while (from <= yesterday) {
         const end = addDays(from, CHUNK_DAYS - 1);
         const to = end < yesterday ? end : yesterday;

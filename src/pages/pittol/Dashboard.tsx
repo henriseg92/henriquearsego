@@ -5,7 +5,7 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { BarRow, Empty, Panel, Segmented, Table } from "@/components/painel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { getReport, refresh, type Ads, type Channel, type Day, type Range, type Report, type Source, type SourceId, type Totals } from "./api";
+import { getReport, refresh, type Ads, type Channel, type Creative, type Day, type Range, type Report, type Source, type SourceId, type Totals } from "./api";
 
 const RANGES: { value: Range; label: string }[] = [
   { value: "1", label: "Ontem" },
@@ -14,7 +14,7 @@ const RANGES: { value: Range; label: string }[] = [
   { value: "month", label: "Mês" },
   { value: "90", label: "90 dias" },
 ];
-const SOURCE_NAMES: Record<SourceId, string> = { vtex: "VTEX", google: "Google Ads", meta: "Meta Ads", ga4: "Analytics" };
+const SOURCE_NAMES: Record<SourceId, string> = { vtex: "VTEX", google: "Google Ads", meta: "Meta Ads", creatives: "Criativos do Meta", ga4: "Analytics" };
 const CHANNELS: Channel[] = ["google", "meta"];
 // Par conferido para daltonismo e contraste sobre o fundo dos painéis.
 const CHANNEL_COLORS: Record<Channel, string> = { google: "#3987e5", meta: "#d95926" };
@@ -41,6 +41,7 @@ const TRAFFIC_NAMES: Record<string, string> = {
   Unassigned: "Não atribuído",
 };
 const FEW_CAMPAIGNS = 10;
+const FEW_CREATIVES = 6;
 
 const format = (options: Intl.NumberFormatOptions) => {
   const f = new Intl.NumberFormat("pt-BR", options);
@@ -252,6 +253,98 @@ const Campaigns = ({ campaigns }: { campaigns: Report["campaigns"] }) => {
   );
 };
 
+/** A imagem vem do Meta e o endereço dela vence: sem imagem, o resto do cartão continua útil. */
+const CreativeImage = ({ src }: { src: string }) => {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) return <span className="px-3 text-center text-xs text-muted-foreground">Imagem indisponível</span>;
+  return <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} className="h-full w-full object-contain" />;
+};
+
+const CreativeCard = ({ ad, highlight, facts }: { ad: Creative; highlight: string; facts: [string, string][] }) => (
+  <li className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-border/70">
+    <div className="flex aspect-square items-center justify-center bg-secondary/40">
+      <CreativeImage key={ad.image} src={ad.image} />
+    </div>
+    <div className="flex flex-1 flex-col p-3 text-sm">
+      <p className="font-semibold">{highlight}</p>
+      <dl className="mt-1.5 space-y-0.5">
+        {facts.map(([label, value]) => (
+          <div key={label} className="flex flex-wrap justify-between gap-x-2">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd className="tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="mt-2 break-words">{ad.name}</p>
+      <p className="mt-0.5 break-words text-xs text-muted-foreground">{ad.campaign}</p>
+      {ad.link && (
+        <a
+          href={ad.link}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-auto pt-2 text-accent underline-offset-4 hover:underline focus-visible:underline"
+        >
+          Ver anúncio<span className="sr-only"> {ad.name}</span>
+        </a>
+      )}
+    </div>
+  </li>
+);
+
+const CreativeColumn = ({ title, hint, empty, ads, children }: {
+  title: string;
+  hint: string;
+  empty: string;
+  ads: Creative[];
+  children: (ad: Creative) => ReactNode;
+}) => {
+  const [showAll, setShowAll] = useState(false);
+  return (
+    <Panel title={ads.length ? `${title} (${ads.length})` : title} hint={hint}>
+      {ads.length ? <ul className="grid grid-cols-2 gap-3">{(showAll ? ads : ads.slice(0, FEW_CREATIVES)).map(children)}</ul> : <Empty>{empty}</Empty>}
+      {ads.length > FEW_CREATIVES && (
+        <Button variant="ghost" size="sm" className="mt-3" onClick={() => setShowAll(!showAll)}>
+          {showAll ? "Mostrar menos" : `Mostrar os ${ads.length} criativos`}
+        </Button>
+      )}
+    </Panel>
+  );
+};
+
+const Creatives = ({ noSales, lowRoas }: NonNullable<Report["creatives"]>) => (
+  <div className="grid items-start gap-4 lg:grid-cols-2">
+    <CreativeColumn
+      title="Criativos há 7 dias ou mais sem vendas"
+      hint="Ativos no Meta e com gasto nos últimos 7 dias. Não muda com o período escolhido. Do maior gasto sem vendas para o menor."
+      empty="Nenhum criativo ativo está há 7 dias ou mais sem vendas."
+      ads={noSales}
+    >
+      {(ad) => (
+        <CreativeCard key={ad.id} ad={ad} highlight={`${ad.daysWithoutSales} dias sem vendas`} facts={[["Gasto sem vendas", cents(ad.costWithoutSales)]]} />
+      )}
+    </CreativeColumn>
+    <CreativeColumn
+      title="Criativos com ROAS abaixo de 7"
+      hint="Ativos no Meta, com os resultados do período escolhido. Os que já estão na lista de sem vendas não se repetem. Do maior investimento para o menor."
+      empty="Nenhum outro criativo ativo ficou com ROAS abaixo de 7 neste período."
+      ads={lowRoas}
+    >
+      {(ad) => (
+        <CreativeCard
+          key={ad.id}
+          ad={ad}
+          highlight={`ROAS ${roas(ratio(ad.value, ad.cost))}`}
+          facts={[
+            ["Investimento", cents(ad.cost)],
+            ["Compras", integer(ad.conversions)],
+            ["Receita", cents(ad.value)],
+          ]}
+        />
+      )}
+    </CreativeColumn>
+  </div>
+);
+
 const Orders = ({ vtex, payments }: { vtex: NonNullable<Totals["vtex"]>; payments: Report["payments"] }) => (
   <div className="grid gap-4 lg:grid-cols-2">
     <Panel title="Situação dos pedidos" hint="Pedidos feitos no período, pela situação atual na VTEX. O valor inclui frete.">
@@ -288,7 +381,8 @@ const Orders = ({ vtex, payments }: { vtex: NonNullable<Totals["vtex"]>; payment
 const Problems = ({ sources, current, syncing }: { sources: Source[]; current: Report["current"]; syncing: boolean }) => {
   const problems = sources.flatMap((s) => {
     const name = SOURCE_NAMES[s.id];
-    if (!s.configured) return [`Falta conectar: ${name}.`];
+    // Os criativos usam o mesmo acesso do Meta Ads: um aviso basta.
+    if (!s.configured) return s.id === "creatives" ? [] : [`Falta conectar: ${name}.`];
     if (s.since && s.since <= current.from && s.through! >= current.to) return [];
     if (syncing) return [`Buscando os dados de ${name}. A primeira busca pode levar alguns minutos.`];
     const until = s.through ? `tem dados só até ${day(s.through)}` : "ainda não trouxe dados";
@@ -350,6 +444,7 @@ const Content = ({ report }: { report: Report }) => {
         </Panel>
       )}
 
+      {report.creatives && <Creatives {...report.creatives} />}
       {totals.vtex && <Orders vtex={totals.vtex} payments={report.payments} />}
       {report.campaigns.length > 0 && <Campaigns campaigns={report.campaigns} />}
 

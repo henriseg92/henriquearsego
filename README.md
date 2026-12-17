@@ -88,6 +88,8 @@ Mostra visitas, cliques, scroll, origem e contatos. O próprio servidor do site 
 
 Todo dia, depois das 6h de Brasília, o servidor busca os dados até ontem na VTEX, no Google Ads, no Meta Ads e no GA4 e grava em SQLite, no mesmo volume `/data`. A primeira busca traz 180 dias; as seguintes refazem os últimos 14, porque pedidos são cancelados e conversões são atribuídas depois. Se uma fonte falhar, as outras seguem e ela tenta de novo em uma hora.
 
+Os criativos do Meta vêm por anúncio, com 90 dias na primeira busca. Entram só os ativos que gastaram nos últimos 7 dias: os que estão há 7 dias ou mais sem vendas e, dos demais, os de ROAS abaixo de 7 no período escolhido. As imagens são carregadas do Meta, e o endereço delas é renovado a cada coleta.
+
 Em "De onde vêm as sessões", o tráfego dos anúncios do Meta aparece num canal só, porque o Analytics não reconhece as UTMs e o espalha por vários. Campanhas que não estão na conta de anúncios conectada aparecem separadas, como "Meta Ads de outra conta".
 
 Da VTEX ficam só as somas por dia, situação e forma de pagamento. Nenhum dado de cliente é gravado.
