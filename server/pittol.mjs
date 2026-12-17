@@ -14,7 +14,8 @@ const RETRY_MS = 3_600_000;
 const GOOGLE_ADS_API = "https://googleads.googleapis.com/v26";
 const META_API = "https://graph.facebook.com/v27.0";
 
-const NO_SALES_DAYS = 7;
+const CREATIVES_DAYS = 7; // As duas listas de criativos usam sempre os últimos 7 dias.
+const NO_SALES_MIN_COST = 5;
 const TOP_ROAS_MIN_SALES = 3; // Com uma venda e centavos de gasto, o ROAS passa de 1.000x e não diz nada.
 
 export const SOURCES = ["vtex", "google", "meta", "creatives", "ga4"];
@@ -533,34 +534,26 @@ export function getReport(db, range, now = Date.now()) {
     payments.set(r.payment, p);
   }
 
-  /** Anúncios do Meta ativos e com gasto nos últimos 7 dias: os que pararam de vender e, dos demais, os de maior ROAS no período. */
+  /** Anúncios ativos do Meta nos últimos 7 dias: os que gastaram sem vender e os de maior ROAS. */
   const creatives = () => {
-    if (!covers("creatives", current)) return null;
-    const week = addDays(current.to, 1 - NO_SALES_DAYS);
-    const rows = db.prepare(`
+    const week = { from: addDays(current.to, 1 - CREATIVES_DAYS), to: current.to };
+    if (!covers("creatives", week)) return null;
+    const rows = all(`
       WITH history AS (
-        SELECT ad_id, min(date) first, max(CASE WHEN conversions > 0 THEN date END) last_sale
+        SELECT ad_id, min(date) since, max(CASE WHEN conversions > 0 THEN date END) last_sale
         FROM pittol_ad_days WHERE date <= :to AND (cost > 0 OR conversions > 0) GROUP BY ad_id
       )
-      SELECT a.ad_id id, a.name, a.campaign, a.image, a.link, h.first, h.last_sale lastSale,
-        sum(CASE WHEN d.date > coalesce(h.last_sale, '') THEN d.cost ELSE 0 END) costWithoutSales,
-        sum(CASE WHEN d.date = h.last_sale THEN d.value ELSE 0 END) lastSaleValue,
-        sum(CASE WHEN d.date >= :from THEN d.cost ELSE 0 END) cost,
-        sum(CASE WHEN d.date >= :from THEN d.conversions ELSE 0 END) conversions,
-        sum(CASE WHEN d.date >= :from THEN d.value ELSE 0 END) value
+      SELECT a.ad_id id, a.name, a.campaign, a.image, a.link, h.since, h.last_sale lastSale, coalesce(s.value, 0) lastSaleValue,
+        sum(d.cost) cost, sum(d.conversions) conversions, sum(d.value) value
       FROM pittol_active_ads a JOIN history h USING (ad_id) JOIN pittol_ad_days d USING (ad_id)
-      WHERE d.date <= :to
-      GROUP BY a.ad_id HAVING sum(CASE WHEN d.date >= :week THEN d.cost ELSE 0 END) > 0
-    `).all({ from: current.from, to: current.to, week }).map(({ first, ...ad }) => {
-      // Dia seguinte ao da última venda ou, se nunca vendeu, o do primeiro gasto.
-      const noSalesSince = ad.lastSale ? addDays(ad.lastSale, 1) : first;
-      return { ...ad, noSalesSince, daysWithoutSales: daysBetween(noSalesSince, current.to) };
-    });
-    const stopped = (ad) => ad.daysWithoutSales >= NO_SALES_DAYS;
+        LEFT JOIN pittol_ad_days s ON s.ad_id = a.ad_id AND s.date = h.last_sale
+      WHERE d.date BETWEEN :from AND :to
+      GROUP BY a.ad_id`, week);
     return {
-      noSales: rows.filter(stopped).sort((a, b) => b.costWithoutSales - a.costWithoutSales),
+      ...week,
+      noSales: rows.filter((ad) => ad.conversions === 0 && ad.cost > NO_SALES_MIN_COST).sort((a, b) => b.cost - a.cost),
       topRoas: rows
-        .filter((ad) => !stopped(ad) && ad.cost > 0 && ad.conversions >= TOP_ROAS_MIN_SALES)
+        .filter((ad) => ad.conversions >= TOP_ROAS_MIN_SALES && ad.cost > 0)
         .sort((a, b) => b.value / b.cost - a.value / a.cost),
     };
   };

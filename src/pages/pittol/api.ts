@@ -32,19 +32,18 @@ export type Day = {
   sessions: number | null;
 };
 export type Campaign = { channel: Channel; id: string; name: string; cost: number; clicks: number; conversions: number; value: number };
-/** Anúncio ativo do Meta. Investimento, compras e receita são do período; o gasto sem vendas conta desde a última venda. */
+/** Anúncio ativo do Meta. Investimento, compras e receita são dos últimos 7 dias. */
 export type Creative = {
   id: string;
   name: string;
   campaign: string;
   image: string;
   link: string;
+  /** Primeiro dia com gasto ou venda nos 90 dias guardados. */
+  since: string;
   /** Nula quando não vendeu nos 90 dias guardados. */
   lastSale: string | null;
   lastSaleValue: number;
-  noSalesSince: string;
-  daysWithoutSales: number;
-  costWithoutSales: number;
   cost: number;
   conversions: number;
   value: number;
@@ -67,7 +66,7 @@ export type Report = {
   lastYear: Period & { revenue: number | null };
   series: Day[];
   campaigns: Campaign[];
-  creatives: { noSales: Creative[]; topRoas: Creative[] } | null;
+  creatives: (Period & { noSales: Creative[]; topRoas: Creative[] }) | null;
   traffic: { name: string; sessions: number; purchases: number; revenue: number }[];
   payments: { name: string; orders: number; revenue: number }[];
   syncing: boolean;

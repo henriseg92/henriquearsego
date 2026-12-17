@@ -406,30 +406,31 @@ const CreativeColumn = ({ title, hint, empty, ads, children }: {
   );
 };
 
-const Creatives = ({ noSales, topRoas, current }: NonNullable<Report["creatives"]> & Pick<Report, "current">) => (
+const Creatives = ({ from, to, noSales, topRoas }: NonNullable<Report["creatives"]>) => (
   <div className="grid items-start gap-4 lg:grid-cols-2">
     <CreativeColumn
-      title="Criativos há 7 dias ou mais sem vendas"
-      hint="Ativos no Meta e com gasto nos últimos 7 dias. O gasto soma todos os dias desde a última venda, então não muda com o período escolhido. Para comparar com o Meta, use as datas do cartão."
-      empty="Nenhum criativo ativo está há 7 dias ou mais sem vendas."
+      title="Criativos que gastam sem vender"
+      hint={`Últimos 7 dias (${period({ from, to })}), seja qual for o período escolhido. Ativos no Meta, com mais de R$ 5 de gasto e nenhuma compra. Do maior gasto para o menor.`}
+      empty="Nenhum criativo ativo gastou mais de R$ 5 sem vender nos últimos 7 dias."
       ads={noSales}
     >
       {(ad) => (
         <CreativeCard
           key={ad.id}
           ad={ad}
-          highlight={`${ad.daysWithoutSales} dias sem vendas`}
+          highlight={`${cents(ad.cost)} sem vender`}
           facts={[
             ["Última venda", ad.lastSale ? `${day(ad.lastSale)}, ${cents(ad.lastSaleValue)}` : "Nenhuma em 90 dias"],
-            [`Gasto de ${period({ from: ad.noSalesSince, to: current.to })}`, cents(ad.costWithoutSales)],
+            // Quem começou no meio da semana ainda teve pouco tempo para vender.
+            ...(ad.since > from ? [["Começou em", day(ad.since)] as [string, string]] : []),
           ]}
         />
       )}
     </CreativeColumn>
     <CreativeColumn
       title="Criativos com maior ROAS"
-      hint="Ativos no Meta e com 3 compras ou mais no período escolhido: com menos, o ROAS engana. Quem está na lista de sem vendas não entra. Do maior ROAS para o menor."
-      empty="Nenhum criativo ativo teve 3 compras ou mais neste período."
+      hint={`Últimos 7 dias (${period({ from, to })}), seja qual for o período escolhido. Ativos no Meta, com 3 compras ou mais. Do maior ROAS para o menor.`}
+      empty="Nenhum criativo ativo teve 3 compras ou mais nos últimos 7 dias."
       ads={topRoas}
     >
       {(ad) => (
@@ -539,7 +540,7 @@ const Content = ({ report }: { report: Report }) => {
         </Panel>
       )}
 
-      {report.creatives && <Creatives {...report.creatives} current={report.current} />}
+      {report.creatives && <Creatives {...report.creatives} />}
       {totals.vtex && <Orders vtex={totals.vtex} payments={report.payments} />}
       {report.campaigns.length > 0 && <Campaigns campaigns={report.campaigns} />}
 
