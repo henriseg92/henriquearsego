@@ -18,7 +18,10 @@ const SOURCE_NAMES: Record<SourceId, string> = { vtex: "VTEX", google: "Google A
 const CHANNELS: Channel[] = ["google", "meta"];
 // Par conferido para daltonismo e contraste sobre o fundo dos painéis.
 const CHANNEL_COLORS: Record<Channel, string> = { google: "#3987e5", meta: "#d95926" };
+const OTHER_META = "meta-other";
 const TRAFFIC_NAMES: Record<string, string> = {
+  meta: "Meta Ads",
+  [OTHER_META]: "Meta Ads de outra conta",
   Direct: "Direto",
   "Organic Search": "Busca orgânica",
   "Paid Search": "Busca paga",
@@ -362,6 +365,12 @@ const Content = ({ report }: { report: Report }) => {
               cents(t.revenue),
             ])}
           />
+          {report.traffic.some((t) => t.name === OTHER_META) && (
+            <p className="mt-3 text-sm text-muted-foreground">
+              “Meta Ads de outra conta” são anúncios que levam à loja, mas não estão na conta de anúncios conectada. O gasto deles não entra no
+              investimento.
+            </p>
+          )}
         </Panel>
       )}
 

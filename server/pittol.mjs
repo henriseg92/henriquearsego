@@ -43,6 +43,18 @@ const PENDING = new Set([
 ]);
 export const orderGroup = (status) => (CANCELED.has(status) ? "canceled" : PENDING.has(status) ? "pending" : "approved");
 
+/**
+ * O GA4 não reconhece as UTMs dos anúncios ("meta | ig / Instagram_Stories") e os espalha por vários canais.
+ * O Meta também põe o ID da campanha (15 dígitos ou mais; os do Google são menores) em links sem UTM:
+ * ele vai junto para separar anúncios de outra conta.
+ */
+export function trafficChannel({ channel, source, medium, campaignId }) {
+  const id = /^\d{15,}$/.test(campaignId) ? campaignId : "";
+  const tagged = /^meta[\s+]*\|/i.test(source);
+  const paid = /^(ig|fb|an|th|wa|msg|instagram|facebook)$/i.test(source) && /^paid/i.test(medium);
+  return id || tagged || paid ? { channel: "meta", campaign: id } : { channel, campaign: "" };
+}
+
 /* ---------- Datas (texto AAAA-MM-DD, no horário de Brasília) ---------- */
 
 export const localDate = (time) => new Date(time + TZ_OFFSET).toISOString().slice(0, 10);
@@ -71,6 +83,10 @@ export function periodFor(range, now) {
 /* ---------- Banco ---------- */
 
 export function initPittol(db) {
+  // A tabela antiga guardava só o canal do GA4. Sem ela e sem o registro da coleta, os 180 dias são buscados de novo.
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pittol_ga4'").get()) {
+    db.exec("BEGIN; DROP TABLE pittol_ga4; DELETE FROM pittol_sync WHERE source = 'ga4'; COMMIT;");
+  }
   db.exec(`
     CREATE TABLE IF NOT EXISTS pittol_ads (
       channel TEXT NOT NULL,
@@ -84,13 +100,14 @@ export function initPittol(db) {
       value REAL NOT NULL,
       PRIMARY KEY (channel, date, campaign_id)
     ) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS pittol_ga4 (
+    CREATE TABLE IF NOT EXISTS pittol_traffic (
       date TEXT NOT NULL,
       channel TEXT NOT NULL,
+      campaign_id TEXT NOT NULL,
       sessions INTEGER NOT NULL,
       purchases REAL NOT NULL,
       revenue REAL NOT NULL,
-      PRIMARY KEY (date, channel)
+      PRIMARY KEY (date, channel, campaign_id)
     ) WITHOUT ROWID;
     -- Pedidos já somados por dia: nenhum dado de cliente é gravado.
     CREATE TABLE IF NOT EXISTS pittol_vtex (
@@ -125,9 +142,9 @@ const STORE = {
   google: { clear: "DELETE FROM pittol_ads WHERE channel = 'google' AND date BETWEEN ? AND ?", insert: ADS_INSERT, row: adsRow("google") },
   meta: { clear: "DELETE FROM pittol_ads WHERE channel = 'meta' AND date BETWEEN ? AND ?", insert: ADS_INSERT, row: adsRow("meta") },
   ga4: {
-    clear: "DELETE FROM pittol_ga4 WHERE date BETWEEN ? AND ?",
-    insert: "INSERT INTO pittol_ga4 VALUES (?, ?, ?, ?, ?)",
-    row: (r) => [r.date, r.channel, r.sessions, r.purchases, r.revenue],
+    clear: "DELETE FROM pittol_traffic WHERE date BETWEEN ? AND ?",
+    insert: "INSERT INTO pittol_traffic VALUES (?, ?, ?, ?, ?, ?)",
+    row: (r) => [r.date, r.channel, r.campaign, r.sessions, r.purchases, r.revenue],
   },
 };
 
@@ -347,18 +364,26 @@ export function createCollectors(rawEnv, { fetcher = fetch, retryDelay = 1000 } 
         `https://analyticsdata.googleapis.com/v1beta/properties/${digits("PITTOL_GA4_PROPERTY_ID")}:runReport`,
         {
           dateRanges: [{ startDate: from, endDate: to }],
-          dimensions: [{ name: "date" }, { name: "sessionDefaultChannelGroup" }],
+          dimensions: ["date", "sessionDefaultChannelGroup", "sessionSource", "sessionMedium", "sessionCampaignId"].map((name) => ({ name })),
           metrics: [{ name: "sessions" }, { name: "ecommercePurchases" }, { name: "purchaseRevenue" }],
           limit: "100000",
         },
       );
-      return (body.rows ?? []).map(({ dimensionValues: [date, channel], metricValues: [sessions, purchases, revenue] }) => ({
-        date: date.value.replace(/^(\d{4})(\d\d)(\d\d)$/, "$1-$2-$3"),
-        channel: channel.value,
-        sessions: num(sessions.value),
-        purchases: num(purchases.value),
-        revenue: num(revenue.value),
-      }));
+      if (body.rowCount > 100_000) throw new Error("O Analytics trouxe mais linhas do que cabe em uma consulta.");
+      const rows = new Map();
+      for (const { dimensionValues, metricValues } of body.rows ?? []) {
+        const [rawDate, group, source, medium, campaignId] = dimensionValues.map((d) => d.value);
+        const [sessions, purchases, revenue] = metricValues.map((m) => num(m.value));
+        const date = rawDate.replace(/^(\d{4})(\d\d)(\d\d)$/, "$1-$2-$3");
+        const { channel, campaign } = trafficChannel({ channel: group, source, medium, campaignId });
+        const key = JSON.stringify([date, channel, campaign]);
+        const row = rows.get(key) ?? { date, channel, campaign, sessions: 0, purchases: 0, revenue: 0 };
+        row.sessions += sessions;
+        row.purchases += purchases;
+        row.revenue += revenue;
+        rows.set(key, row);
+      }
+      return [...rows.values()];
     },
   };
 }
@@ -395,7 +420,7 @@ export function getReport(db, range, now = Date.now()) {
     const noAds = { cost: 0, impressions: 0, clicks: 0, conversions: 0, value: 0 };
     const [ga4] = all(`
       SELECT coalesce(sum(sessions), 0) sessions, coalesce(sum(purchases), 0) purchases, coalesce(sum(revenue), 0) revenue
-      FROM pittol_ga4 WHERE ${when}`, period);
+      FROM pittol_traffic WHERE ${when}`, period);
     // Sem todos os dias do período a soma enganaria: fica nula e a tela explica.
     return {
       vtex: covers("vtex", period) ? vtex : null,
@@ -416,7 +441,7 @@ export function getReport(db, range, now = Date.now()) {
     day.orders += r.orders;
   }
   for (const r of all(`SELECT date, channel, sum(cost) cost FROM pittol_ads WHERE ${when} GROUP BY date, channel`, current)) byDate.get(r.date)[r.channel] = r.cost;
-  for (const r of all(`SELECT date, sum(sessions) sessions FROM pittol_ga4 WHERE ${when} GROUP BY date`, current)) byDate.get(r.date).sessions = r.sessions;
+  for (const r of all(`SELECT date, sum(sessions) sessions FROM pittol_traffic WHERE ${when} GROUP BY date`, current)) byDate.get(r.date).sessions = r.sessions;
 
   const payments = new Map();
   for (const r of all(`SELECT payment, status, sum(orders) orders, sum(cents) cents FROM pittol_vtex WHERE ${when} GROUP BY payment, status`, current)) {
@@ -438,9 +463,14 @@ export function getReport(db, range, now = Date.now()) {
       SELECT channel, campaign_id id, campaign name, max(date) lastDate, sum(cost) cost, sum(clicks) clicks,
         sum(conversions) conversions, sum(value) value
       FROM pittol_ads WHERE ${when} GROUP BY channel, campaign_id ORDER BY cost DESC, value DESC`, current),
+    // É de outra conta a campanha do Meta que nunca apareceu na nossa. Sem dados do Meta não dá para saber.
     traffic: all(`
-      SELECT channel name, sum(sessions) sessions, sum(purchases) purchases, sum(revenue) revenue
-      FROM pittol_ga4 WHERE ${when} GROUP BY channel ORDER BY sessions DESC`, current),
+      SELECT CASE WHEN channel = 'meta' AND campaign_id <> ''
+          AND EXISTS (SELECT 1 FROM pittol_ads WHERE channel = 'meta')
+          AND campaign_id NOT IN (SELECT campaign_id FROM pittol_ads WHERE channel = 'meta')
+        THEN 'meta-other' ELSE channel END name,
+        sum(sessions) sessions, sum(purchases) purchases, sum(revenue) revenue
+      FROM pittol_traffic WHERE ${when} GROUP BY name ORDER BY sessions DESC`, current),
     payments: [...payments.values()].sort((a, b) => b.revenue - a.revenue),
   };
 }

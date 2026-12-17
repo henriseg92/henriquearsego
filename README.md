@@ -88,6 +88,8 @@ Mostra visitas, cliques, scroll, origem e contatos. O próprio servidor do site 
 
 Todo dia, depois das 6h de Brasília, o servidor busca os dados até ontem na VTEX, no Google Ads, no Meta Ads e no GA4 e grava em SQLite, no mesmo volume `/data`. A primeira busca traz 180 dias; as seguintes refazem os últimos 14, porque pedidos são cancelados e conversões são atribuídas depois. Se uma fonte falhar, as outras seguem e ela tenta de novo em uma hora.
 
+Em "De onde vêm as sessões", o tráfego dos anúncios do Meta aparece num canal só, porque o Analytics não reconhece as UTMs e o espalha por vários. Campanhas que não estão na conta de anúncios conectada aparecem separadas, como "Meta Ads de outra conta".
+
 Da VTEX ficam só as somas por dia, situação e forma de pagamento. Nenhum dado de cliente é gravado.
 
 **Para conectar**, preencha as variáveis de `.env.example` no EasyPanel, em *Environment*. Cada fonte começa a funcionar quando as dela estiverem completas; o painel mostra o que falta.

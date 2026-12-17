@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { createApi } from "./api.mjs";
 import { openDb } from "./db.mjs";
-import { createCollectors, createPittol, getReport, initPittol, orderGroup, periodFor, saveRange } from "./pittol.mjs";
+import { createCollectors, createPittol, getReport, initPittol, orderGroup, periodFor, saveRange, trafficChannel } from "./pittol.mjs";
 
 const NOW = Date.UTC(2026, 11, 17, 15); // 17/12/2026, 12h em Brasília
 const ENV = {
@@ -55,12 +55,17 @@ test("Google Ads e GA4 convertem as respostas e dividem o mesmo acesso", async (
   const { calls, collectors } = fakeApis((url) =>
     url.hostname.startsWith("googleads")
       ? json([{ results: [{ campaign: { id: "7", name: "PMax" }, segments: { date: "2026-12-16" }, metrics: { costMicros: "1328455213", impressions: "10", clicks: "5", conversions: 1.5, conversionsValue: 99.9 } }] }, {}])
-      : json({ rows: [{ dimensionValues: [{ value: "20261216" }, { value: "Direct" }], metricValues: [{ value: "12" }, { value: "1" }, { value: "50.5" }] }] }));
+      : json({ rows: [
+        ["Direct", "(direct)", "(none)", "(not set)", "12", "1", "50.5"],
+        ["Unassigned", "meta | ig", "Instagram_Stories", "(not set)", "8", "2", "30"],
+        ["Mobile Push Notifications", "meta | fb", "Facebook_Mobile_Feed", "(not set)", "4", "1", "20"],
+      ].map((v) => ({ dimensionValues: ["20261216", ...v.slice(0, 4)].map((value) => ({ value })), metricValues: v.slice(4).map((value) => ({ value })) })) }));
   assert.deepEqual(await collectors.google("2026-12-16", "2026-12-16"), [
     { date: "2026-12-16", id: "7", name: "PMax", cost: 1328.455213, impressions: 10, clicks: 5, conversions: 1.5, value: 99.9 },
   ]);
   assert.deepEqual(await collectors.ga4("2026-12-16", "2026-12-16"), [
-    { date: "2026-12-16", channel: "Direct", sessions: 12, purchases: 1, revenue: 50.5 },
+    { date: "2026-12-16", channel: "Direct", campaign: "", sessions: 12, purchases: 1, revenue: 50.5 },
+    { date: "2026-12-16", channel: "meta", campaign: "", sessions: 12, purchases: 3, revenue: 50 },
   ]);
   assert.match(calls[1].url.pathname, /customers\/1234567890\//);
   assert.equal(calls.filter((c) => c.url.hostname.startsWith("oauth2")).length, 1);
@@ -164,6 +169,50 @@ test("resumo separa pedidos aprovados, pendentes e cancelados", () => {
   assert.deepEqual(r.series[0], { date: "2026-12-10", revenue: 200, orders: 2, google: 5, meta: null, sessions: null });
   assert.equal(r.campaigns[0].name, "Nome novo");
   assert.equal(orderGroup("ready-for-handling"), "approved");
+});
+
+test("reconhece os anúncios do Meta que o GA4 classifica errado", () => {
+  const META_ID = "120255822592990450";
+  const of = (source, medium, campaignId = "(not set)") => trafficChannel({ channel: "GA4", source, medium, campaignId });
+  const meta = (campaign = "") => ({ channel: "meta", campaign });
+  assert.deepEqual(of("meta | ig", "Instagram_Feed"), meta());
+  assert.deepEqual(of("meta+|+fb", "Facebook_Mobile_Feed"), meta());
+  assert.deepEqual(of("ig", "paid_social"), meta());
+  assert.deepEqual(of("fb", "paid", META_ID), meta(META_ID));
+  assert.deepEqual(of("chatgpt.com", "paid", META_ID), meta(META_ID));
+  // Orgânico, Google (IDs menores) e o ChatGPT de verdade ficam no canal do GA4.
+  const same = { channel: "GA4", campaign: "" };
+  for (const args of [["ig", "social"], ["meta", "social"], ["google", "cpc", "21987654321"], ["chatgpt.com", "referral"]]) assert.deepEqual(of(...args), same);
+});
+
+test("separa o tráfego de outra conta do Meta, se a nossa já trouxe dados", () => {
+  const db = openDb(":memory:");
+  initPittol(db);
+  const visit = (channel, campaign, sessions) => ({ date: "2026-12-16", channel, campaign, sessions, purchases: 1, revenue: 10 });
+  saveRange(db, "ga4", "2026-12-10", "2026-12-16", [visit("Direct", "", 1), visit("meta", "", 5), visit("meta", "100", 4), visit("meta", "200", 3)]);
+  const traffic = () => getReport(db, "7", NOW).traffic.map((t) => [t.name, t.sessions]);
+  assert.deepEqual(traffic(), [["meta", 12], ["Direct", 1]]);
+  saveRange(db, "meta", "2026-12-10", "2026-12-16", [{ date: "2026-12-10", id: "100", name: "C", cost: 1, impressions: 1, clicks: 1, conversions: 0, value: 0 }]);
+  assert.deepEqual(traffic(), [["meta", 9], ["meta-other", 3], ["Direct", 1]]);
+  assert.equal(getReport(db, "7", NOW).totals.ga4.sessions, 13);
+});
+
+test("banco antigo: descarta só o tráfego e busca os 180 dias de novo", async () => {
+  const db = openDb(":memory:");
+  initPittol(db);
+  db.exec(`
+    CREATE TABLE pittol_ga4 (date TEXT, channel TEXT, sessions INTEGER, purchases REAL, revenue REAL);
+    INSERT INTO pittol_sync (source, since, through, last_ok) VALUES ('ga4', '2026-06-20', '2026-12-16', ${NOW}), ('meta', '2026-06-20', '2026-12-16', ${NOW});
+  `);
+  const starts = [];
+  const collectors = { ga4: async (from) => (starts.push(from), []) };
+  const env = { PITTOL_GA4_PROPERTY_ID: "1", GOOGLE_CLIENT_ID: "a", GOOGLE_CLIENT_SECRET: "b", GOOGLE_REFRESH_TOKEN: "c" };
+  const service = createPittol({ db, env, collectors, clock: () => NOW, log: quiet });
+  assert.equal(service.report("7").sources.find((s) => s.id === "meta").through, "2026-12-16");
+  await service.sync();
+  assert.deepEqual([starts[0], starts.length], ["2026-06-20", 6]);
+  initPittol(db); // Reiniciar não apaga de novo.
+  assert.equal(db.prepare("SELECT through FROM pittol_sync WHERE source = 'ga4'").get().through, "2026-12-16");
 });
 
 test("a senha da Pittol não abre o /admin, nem o contrário", async () => {
