@@ -1,7 +1,7 @@
 import { requester } from "@/lib/painel-api";
 
 export type Range = "1" | "7" | "30" | "month" | "90";
-export type SourceId = "vtex" | "google" | "meta" | "creatives" | "ga4";
+export type SourceId = "vtex" | "google" | "meta" | "creatives" | "ga4" | "paths";
 export type Channel = "google" | "meta";
 
 type Period = { from: string; to: string };
@@ -67,6 +67,13 @@ export type Report = {
   series: Day[];
   campaigns: Campaign[];
   creatives: (Period & { noSales: Creative[]; topRoas: Creative[] }) | null;
+  /** Canal da primeira visita do cliente e da visita em que ele comprou. Nulo quando faltam dias. */
+  paths: {
+    flows: { first: string; last: string; purchases: number; revenue: number }[];
+    arrivals: { channel: string; newUsers: number }[];
+    /** Sem nome: todas as campanhas do Meta de outra conta, juntas. */
+    campaigns: { channel: string; name: string; newUsers: number; brought: number; closed: number; closedRevenue: number }[];
+  } | null;
   traffic: { name: string; sessions: number; purchases: number; revenue: number }[];
   payments: { name: string; orders: number; revenue: number }[];
   syncing: boolean;

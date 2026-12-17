@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { createApi } from "./api.mjs";
 import { openDb } from "./db.mjs";
-import { createCollectors, createPittol, getReport, initPittol, orderGroup, periodFor, saveActiveAds, saveRange, trafficChannel } from "./pittol.mjs";
+import { campaignName, createCollectors, createPittol, getReport, initPittol, orderGroup, periodFor, saveActiveAds, saveRange, trafficChannel } from "./pittol.mjs";
 
 const NOW = Date.UTC(2026, 11, 17, 15); // 17/12/2026, 12h em Brasília
 const ENV = {
@@ -291,6 +291,50 @@ test("separa o tráfego de outra conta do Meta, se a nossa já trouxe dados", ()
   saveRange(db, "meta", "2026-12-10", "2026-12-16", [{ date: "2026-12-10", id: "100", name: "C", cost: 1, impressions: 1, clicks: 1, conversions: 0, value: 0 }]);
   assert.deepEqual(traffic(), [["meta", 9], ["meta-other", 3], ["Direct", 1]]);
   assert.equal(getReport(db, "7", NOW).totals.ga4.sessions, 13);
+});
+
+test("caminho: coleta a primeira visita e a da compra, com as campanhas do Meta reconhecidas", async () => {
+  const cells = (list) => list.map((value) => ({ value }));
+  const { calls, collectors } = fakeApis((url, init) => {
+    const buying = JSON.parse(init.body).metrics[0].name === "ecommercePurchases";
+    const google = ["Cross-network", "google / cpc", "[HA] PMAX", "21987654321"];
+    const meta = ["Unassigned", "meta+|+ig / Instagram_Feed", "[HA]+Vendas+|+SC", "120000000000000001"];
+    const direct = ["Direct", "(direct) / (none)", "(direct)", "(not set)"];
+    return json({ rows: (buying
+      ? [[meta, direct, "2", "150.5"], [google, google, "1", "80"]].map(([a, b, ...m]) => ({ dimensionValues: cells(["20261216", ...a, ...b]), metricValues: cells(m) }))
+      : [[meta, "40"], [direct, "0"]].map(([a, ...m]) => ({ dimensionValues: cells(["20261216", ...a]), metricValues: cells(m) }))) });
+  });
+  const date = "2026-12-16";
+  const meta = ["meta", "120000000000000001", "[HA] Vendas | SC"];
+  assert.deepEqual(await collectors.paths(date, date), [
+    { date, first: meta, last: ["Direct", "", ""], newUsers: 0, purchases: 2, revenue: 150.5 },
+    { date, first: ["Cross-network", "", "[HA] PMAX"], last: ["Cross-network", "", "[HA] PMAX"], newUsers: 0, purchases: 1, revenue: 80 },
+    { date, first: meta, last: ["", "", ""], newUsers: 40, purchases: 0, revenue: 0 },
+  ]);
+  // O GA4 aceita no máximo 9 dimensões.
+  assert.equal(JSON.parse(calls[1].init.body).dimensions.length, 9);
+  assert.deepEqual(["%5BHA%5D+Vendas", "50% off", "A + B", "(not set)"].map(campaignName), ["[HA] Vendas", "50% off", "A + B", ""]);
+});
+
+test("caminho: separa quem trouxe de quem fechou", () => {
+  const db = openDb(":memory:");
+  initPittol(db);
+  assert.equal(getReport(db, "7", NOW).paths, null);
+  const row = (first, last, newUsers, purchases = 0, revenue = 0) => ({ date: "2026-12-16", first, last, newUsers, purchases, revenue });
+  const none = ["", "", ""];
+  const ours = ["meta", "100", "Nome antigo"];
+  const search = ["Paid Search", "", "Institucional"];
+  saveRange(db, "meta", "2026-12-10", "2026-12-16", [{ date: "2026-12-10", id: "100", name: "Social", cost: 1, impressions: 1, clicks: 1, conversions: 0, value: 0 }]);
+  saveRange(db, "paths", "2026-12-10", "2026-12-16", [
+    row(ours, none, 30), row(["meta", "200", ""], none, 9), row(["Direct", "", ""], none, 5),
+    row(ours, search, 0, 2, 200), row(search, search, 0, 1, 50), row(["Direct", "", ""], ours, 0, 1, 70),
+  ]);
+  const { flows, arrivals, campaigns } = getReport(db, "7", NOW).paths;
+  assert.deepEqual(flows.map((f) => [f.first, f.last, f.purchases, f.revenue]), [["meta", "Paid Search", 2, 200], ["Direct", "meta", 1, 70], ["Paid Search", "Paid Search", 1, 50]]);
+  assert.deepEqual(arrivals, [{ channel: "meta", newUsers: 30 }, { channel: "meta-other", newUsers: 9 }, { channel: "Direct", newUsers: 5 }]);
+  assert.deepEqual(Object.fromEntries(campaigns.map((c) => [c.name || c.channel, [c.newUsers, c.brought, c.closed, c.closedRevenue]])), {
+    Social: [30, 2, 1, 70], Institucional: [0, 1, 3, 250], "meta-other": [9, 0, 0, 0],
+  });
 });
 
 test("banco antigo: descarta só o tráfego e busca os 180 dias de novo", async () => {

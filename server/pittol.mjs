@@ -5,7 +5,9 @@ const DAY = 86_400_000;
 const TZ_OFFSET = -3 * 3_600_000; // Brasília, sem horário de verão.
 const SYNC_HOUR = 6;
 const BACKFILL_DAYS = 180; // Cobre o período de 90 dias e o anterior a ele.
-const CREATIVES_BACKFILL_DAYS = 90; // Por anúncio são muito mais linhas, e a tela não compara com o período anterior.
+// Por anúncio e por caminho são muito mais linhas, e a tela não compara com o período anterior.
+const SHORT_BACKFILL_DAYS = 90;
+const SHORT_BACKFILL = new Set(["creatives", "paths"]);
 const VTEX_HISTORY_DAYS = 460; // 90 dias e os mesmos dias do ano anterior, com alguma folga.
 const RESYNC_DAYS = 14; // Pedidos são cancelados e conversões são atribuídas dias depois.
 const CHUNK_DAYS = 30;
@@ -18,7 +20,7 @@ const CREATIVES_DAYS = 7; // As duas listas de criativos usam sempre os últimos
 const NO_SALES_MIN_COST = 5;
 const TOP_ROAS_MIN_SALES = 3; // Com uma venda e centavos de gasto, o ROAS passa de 1.000x e não diz nada.
 
-export const SOURCES = ["vtex", "google", "meta", "creatives", "ga4"];
+export const SOURCES = ["vtex", "google", "meta", "creatives", "ga4", "paths"];
 export const RANGES = new Set(["1", "7", "30", "month", "90"]);
 
 const REQUIRED = {
@@ -33,6 +35,7 @@ const REQUIRED = {
   meta: ["PITTOL_META_ACCOUNT_ID", "PITTOL_META_TOKEN"],
   creatives: ["PITTOL_META_ACCOUNT_ID", "PITTOL_META_TOKEN"],
   ga4: ["PITTOL_GA4_PROPERTY_ID", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"],
+  paths: ["PITTOL_GA4_PROPERTY_ID", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"],
 };
 
 // O que não está em nenhuma das listas é pedido aprovado (pagamento confirmado em diante).
@@ -60,6 +63,18 @@ export function trafficChannel({ channel, source, medium, campaignId }) {
   const tagged = /^meta[\s+]*\|/i.test(source);
   const paid = /^(ig|fb|an|th|wa|msg|instagram|facebook)$/i.test(source) && /^paid/i.test(medium);
   return id || tagged || paid ? { channel: "meta", campaign: id } : { channel, campaign: "" };
+}
+
+/** Nome da campanha sem a codificação de endereço ("[HA]+Vendas"); vazio para "(not set)", "(organic)" etc. */
+export function campaignName(raw) {
+  let name = raw ?? "";
+  if (!name.includes(" ")) name = name.replaceAll("+", " ");
+  try {
+    name = decodeURIComponent(name);
+  } catch {
+    // Um "%" comum no nome não é codificação.
+  }
+  return /^\(.*\)$/.test(name) ? "" : name.trim();
 }
 
 /* ---------- Datas (texto AAAA-MM-DD, no horário de Brasília) ---------- */
@@ -134,6 +149,20 @@ export function initPittol(db) {
       revenue REAL NOT NULL,
       PRIMARY KEY (date, channel, campaign_id)
     ) WITHOUT ROWID;
+    -- Primeira visita do cliente e visita em que ele comprou, já somadas. Usuários novos vêm em linhas sem a segunda parte.
+    CREATE TABLE IF NOT EXISTS pittol_paths (
+      date TEXT NOT NULL,
+      first_channel TEXT NOT NULL,
+      first_id TEXT NOT NULL,
+      first_campaign TEXT NOT NULL,
+      last_channel TEXT NOT NULL,
+      last_id TEXT NOT NULL,
+      last_campaign TEXT NOT NULL,
+      new_users INTEGER NOT NULL,
+      purchases REAL NOT NULL,
+      revenue REAL NOT NULL,
+      PRIMARY KEY (date, first_channel, first_id, first_campaign, last_channel, last_id, last_campaign)
+    ) WITHOUT ROWID;
     -- Pedidos já somados por dia: nenhum dado de cliente é gravado.
     CREATE TABLE IF NOT EXISTS pittol_vtex (
       date TEXT NOT NULL,
@@ -175,6 +204,11 @@ const STORE = {
     clear: "DELETE FROM pittol_traffic WHERE date BETWEEN ? AND ?",
     insert: "INSERT INTO pittol_traffic VALUES (?, ?, ?, ?, ?, ?)",
     row: (r) => [r.date, r.channel, r.campaign, r.sessions, r.purchases, r.revenue],
+  },
+  paths: {
+    clear: "DELETE FROM pittol_paths WHERE date BETWEEN ? AND ?",
+    insert: "INSERT INTO pittol_paths VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    row: (r) => [r.date, ...r.first, ...r.last, r.newUsers, r.purchases, r.revenue],
   },
 };
 
@@ -318,6 +352,24 @@ export function createCollectors(rawEnv, { fetcher = fetch, retryDelay = 1000 } 
   }
   const metaByDay = (level, fields, from, to) =>
     metaList("insights", { level, time_increment: "1", time_range: JSON.stringify({ since: from, until: to }), fields, limit: "200" });
+  /** Linhas de um relatório do GA4, por dia. */
+  async function ga4Report(from, to, dimensions, metrics, filter) {
+    const body = await googlePost(
+      `https://analyticsdata.googleapis.com/v1beta/properties/${digits("PITTOL_GA4_PROPERTY_ID")}:runReport`,
+      {
+        dateRanges: [{ startDate: from, endDate: to }],
+        dimensions: ["date", ...dimensions].map((name) => ({ name })),
+        metrics: metrics.map((name) => ({ name })),
+        limit: "100000",
+        ...filter,
+      },
+    );
+    if (body.rowCount > 100_000) throw new Error("O Analytics trouxe mais linhas do que cabe em uma consulta.");
+    return (body.rows ?? []).map(({ dimensionValues, metricValues }) => {
+      const [date, ...rest] = dimensionValues.map((d) => d.value);
+      return { date: date.replace(/^(\d{4})(\d\d)(\d\d)$/, "$1-$2-$3"), dimensions: rest, metrics: metricValues.map((m) => num(m.value)) };
+    });
+  }
   const metaPurchases = (list) => num(list?.find((a) => a.action_type === "omni_purchase")?.value);
   const https = (url) => (/^https:\/\//.test(url ?? "") ? url : "");
 
@@ -433,21 +485,15 @@ export function createCollectors(rawEnv, { fetcher = fetch, retryDelay = 1000 } 
     },
 
     async ga4(from, to) {
-      const body = await googlePost(
-        `https://analyticsdata.googleapis.com/v1beta/properties/${digits("PITTOL_GA4_PROPERTY_ID")}:runReport`,
-        {
-          dateRanges: [{ startDate: from, endDate: to }],
-          dimensions: ["date", "sessionDefaultChannelGroup", "sessionSource", "sessionMedium", "sessionCampaignId"].map((name) => ({ name })),
-          metrics: [{ name: "sessions" }, { name: "ecommercePurchases" }, { name: "purchaseRevenue" }],
-          limit: "100000",
-        },
-      );
-      if (body.rowCount > 100_000) throw new Error("O Analytics trouxe mais linhas do que cabe em uma consulta.");
+      const report = await ga4Report(from, to, ["sessionDefaultChannelGroup", "sessionSource", "sessionMedium", "sessionCampaignId"], [
+        "sessions",
+        "ecommercePurchases",
+        "purchaseRevenue",
+      ]);
       const rows = new Map();
-      for (const { dimensionValues, metricValues } of body.rows ?? []) {
-        const [rawDate, group, source, medium, campaignId] = dimensionValues.map((d) => d.value);
-        const [sessions, purchases, revenue] = metricValues.map((m) => num(m.value));
-        const date = rawDate.replace(/^(\d{4})(\d\d)(\d\d)$/, "$1-$2-$3");
+      for (const { date, dimensions, metrics } of report) {
+        const [group, source, medium, campaignId] = dimensions;
+        const [sessions, purchases, revenue] = metrics;
         const { channel, campaign } = trafficChannel({ channel: group, source, medium, campaignId });
         const key = JSON.stringify([date, channel, campaign]);
         const row = rows.get(key) ?? { date, channel, campaign, sessions: 0, purchases: 0, revenue: 0 };
@@ -455,6 +501,33 @@ export function createCollectors(rawEnv, { fetcher = fetch, retryDelay = 1000 } 
         row.purchases += purchases;
         row.revenue += revenue;
         rows.set(key, row);
+      }
+      return [...rows.values()];
+    },
+
+    /** De onde o cliente veio na primeira visita e de onde veio na visita em que comprou. */
+    async paths(from, to) {
+      const visit = (prefix) => ["DefaultChannelGroup", "SourceMedium", "CampaignName", "CampaignId"].map((name) => prefix + name);
+      const touch = ([group, sourceMedium, name, campaignId]) => {
+        const [source, medium = ""] = sourceMedium.split(" / ");
+        const { channel, campaign: id } = trafficChannel({ channel: group, source, medium, campaignId });
+        return [channel, id, campaignName(name)];
+      };
+      const bought = { metricFilter: { filter: { fieldName: "ecommercePurchases", numericFilter: { operation: "GREATER_THAN", value: { int64Value: "0" } } } } };
+      const purchases = await ga4Report(from, to, [...visit("firstUser"), ...visit("session")], ["ecommercePurchases", "purchaseRevenue"], bought);
+      const arrivals = await ga4Report(from, to, visit("firstUser"), ["newUsers"]);
+      const rows = new Map();
+      const add = (date, first, last, values) => {
+        const key = JSON.stringify([date, first, last]);
+        const row = rows.get(key) ?? { date, first, last, newUsers: 0, purchases: 0, revenue: 0 };
+        for (const [name, value] of Object.entries(values)) row[name] += value;
+        rows.set(key, row);
+      };
+      for (const { date, dimensions, metrics } of purchases) {
+        add(date, touch(dimensions.slice(0, 4)), touch(dimensions.slice(4)), { purchases: metrics[0], revenue: metrics[1] });
+      }
+      for (const { date, dimensions, metrics } of arrivals) {
+        if (metrics[0] > 0) add(date, touch(dimensions), ["", "", ""], { newUsers: metrics[0] });
       }
       return [...rows.values()];
     },
@@ -558,10 +631,62 @@ export function getReport(db, range, now = Date.now()) {
     };
   };
 
+  /** Quem trouxe o cliente (primeira visita) e quem fechou a venda (visita da compra), por canal e por campanha. */
+  const paths = () => {
+    if (!covers("paths", current)) return null;
+    const ownMeta = new Map(db.prepare("SELECT campaign_id id, campaign name, max(date) FROM pittol_ads WHERE channel = 'meta' GROUP BY campaign_id").all().map((c) => [c.id, c.name]));
+    // Mesma regra da tabela de sessões: campanha do Meta que nunca apareceu na nossa conta é de outra.
+    const touch = (channel, id, campaign) => {
+      if (channel !== "meta" || !id || !ownMeta.size) return { channel, campaign };
+      return ownMeta.has(id) ? { channel, campaign: ownMeta.get(id) } : { channel: "meta-other", campaign: "" };
+    };
+    const flows = new Map();
+    const arrivals = new Map();
+    const campaigns = new Map();
+    const campaign = ({ channel, campaign: name }) => {
+      // Sem nome não dá para saber qual é. As de outra conta ficam juntas em uma linha.
+      if (!name && channel !== "meta-other") return null;
+      const key = JSON.stringify([channel, name]);
+      if (!campaigns.has(key)) campaigns.set(key, { channel, name, newUsers: 0, brought: 0, closed: 0, closedRevenue: 0 });
+      return campaigns.get(key);
+    };
+    for (const r of all(`
+      SELECT first_channel, first_id, first_campaign, last_channel, last_id, last_campaign,
+        sum(new_users) newUsers, sum(purchases) purchases, sum(revenue) revenue
+      FROM pittol_paths WHERE ${when}
+      GROUP BY first_channel, first_id, first_campaign, last_channel, last_id, last_campaign`, current)) {
+      const first = touch(r.first_channel, r.first_id, r.first_campaign);
+      const origin = campaign(first);
+      if (origin) {
+        origin.newUsers += r.newUsers;
+        origin.brought += r.purchases;
+      }
+      if (r.newUsers) arrivals.set(first.channel, (arrivals.get(first.channel) ?? 0) + r.newUsers);
+      if (!r.last_channel) continue;
+      const last = touch(r.last_channel, r.last_id, r.last_campaign);
+      const closer = campaign(last);
+      if (closer) {
+        closer.closed += r.purchases;
+        closer.closedRevenue += r.revenue;
+      }
+      const key = JSON.stringify([first.channel, last.channel]);
+      const flow = flows.get(key) ?? { first: first.channel, last: last.channel, purchases: 0, revenue: 0 };
+      flow.purchases += r.purchases;
+      flow.revenue += r.revenue;
+      flows.set(key, flow);
+    }
+    return {
+      flows: [...flows.values()].sort((a, b) => b.purchases - a.purchases),
+      arrivals: [...arrivals].map(([channel, newUsers]) => ({ channel, newUsers })).sort((a, b) => b.newUsers - a.newUsers),
+      campaigns: [...campaigns.values()],
+    };
+  };
+
   return {
     current,
     previous,
     creatives: creatives(),
+    paths: paths(),
     totals: totals(current),
     before: totals(previous),
     lastYear: { ...lastYear, revenue: totals(lastYear).vtex?.revenue ?? null },
@@ -607,7 +732,7 @@ export function createPittol({ db, env = process.env, collectors = createCollect
     try {
       if (source === "creatives") saveActiveAds(db, await collectors.activeAds(clock()));
       const through = state(source).through;
-      let from = through ? addDays(through < yesterday ? through : yesterday, 1 - RESYNC_DAYS) : addDays(yesterday, 1 - (source === "creatives" ? CREATIVES_BACKFILL_DAYS : BACKFILL_DAYS));
+      let from = through ? addDays(through < yesterday ? through : yesterday, 1 - RESYNC_DAYS) : addDays(yesterday, 1 - (SHORT_BACKFILL.has(source) ? SHORT_BACKFILL_DAYS : BACKFILL_DAYS));
       while (from <= yesterday) {
         const end = addDays(from, CHUNK_DAYS - 1);
         const to = end < yesterday ? end : yesterday;

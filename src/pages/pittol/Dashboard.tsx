@@ -6,6 +6,8 @@ import { BarRow, Empty, Panel, Segmented, Table } from "@/components/painel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { getReport, refresh, type Ads, type Channel, type Creative, type Day, type Range, type Report, type Source, type SourceId, type Totals } from "./api";
+import { cents, CHANNEL_COLORS, compact, day, fullDay, integer, money, OTHER_META, percent, period, ratio, roas, TRAFFIC_NAMES } from "./format";
+import Journey from "./Journey";
 
 const RANGES: { value: Range; label: string }[] = [
   { value: "1", label: "Ontem" },
@@ -14,52 +16,10 @@ const RANGES: { value: Range; label: string }[] = [
   { value: "month", label: "Mês" },
   { value: "90", label: "90 dias" },
 ];
-const SOURCE_NAMES: Record<SourceId, string> = { vtex: "VTEX", google: "Google Ads", meta: "Meta Ads", creatives: "Criativos do Meta", ga4: "Analytics" };
+const SOURCE_NAMES: Record<SourceId, string> = { vtex: "VTEX", google: "Google Ads", meta: "Meta Ads", creatives: "Criativos do Meta", ga4: "Analytics", paths: "Caminho das compras" };
 const CHANNELS: Channel[] = ["google", "meta"];
-// Par conferido para daltonismo e contraste sobre o fundo dos painéis.
-const CHANNEL_COLORS: Record<Channel, string> = { google: "#3987e5", meta: "#d95926" };
-const OTHER_META = "meta-other";
-const TRAFFIC_NAMES: Record<string, string> = {
-  meta: "Meta Ads",
-  [OTHER_META]: "Meta Ads de outra conta",
-  Direct: "Direto",
-  "Organic Search": "Busca orgânica",
-  "Paid Search": "Busca paga",
-  "Organic Social": "Social orgânico",
-  "Paid Social": "Social pago",
-  "Organic Shopping": "Shopping orgânico",
-  "Paid Shopping": "Shopping pago",
-  "Organic Video": "Vídeo orgânico",
-  "Paid Video": "Vídeo pago",
-  "Paid Other": "Outros pagos",
-  "Cross-network": "Performance Max e multicanal",
-  Referral: "Referência",
-  Email: "E-mail",
-  Affiliates: "Afiliados",
-  "Mobile Push Notifications": "Notificações push",
-  "AI Assistant": "Assistentes de IA",
-  Unassigned: "Não atribuído",
-};
 const FEW_CAMPAIGNS = 10;
 const FEW_CREATIVES = 6;
-
-const format = (options: Intl.NumberFormatOptions) => {
-  const f = new Intl.NumberFormat("pt-BR", options);
-  return (n: number | null | undefined) => (n === null || n === undefined || !Number.isFinite(n) ? "–" : f.format(n));
-};
-const integer = format({ maximumFractionDigits: 0 });
-const money = format({ style: "currency", currency: "BRL", maximumFractionDigits: 0 });
-const cents = format({ style: "currency", currency: "BRL" });
-const compact = format({ notation: "compact", maximumFractionDigits: 2 });
-const percent = format({ style: "percent", maximumFractionDigits: 2 });
-const times = format({ minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const roas = (n: number | null) => (n === null ? "–" : `${times(n)}x`);
-
-const day = (date: string) => `${date.slice(8)}/${date.slice(5, 7)}`;
-const fullDay = (date: string) => `${day(date)}/${date.slice(0, 4)}`;
-const period = ({ from, to }: { from: string; to: string }) => (from === to ? day(from) : `${day(from)} a ${day(to)}`);
-const ratio = (a: number | null | undefined, b: number | null | undefined) =>
-  a === null || a === undefined || !b ? null : a / b;
 
 /** Contas que cruzam fontes só saem quando todas têm o período completo. */
 function summarize({ vtex, google, meta, ga4 }: Totals) {
@@ -485,8 +445,8 @@ const Orders = ({ vtex, payments }: { vtex: NonNullable<Totals["vtex"]>; payment
 const Problems = ({ sources, current, syncing }: { sources: Source[]; current: Report["current"]; syncing: boolean }) => {
   const problems = sources.flatMap((s) => {
     const name = SOURCE_NAMES[s.id];
-    // Os criativos usam o mesmo acesso do Meta Ads: um aviso basta.
-    if (!s.configured) return s.id === "creatives" ? [] : [`Falta conectar: ${name}.`];
+    // Criativos e caminho usam o mesmo acesso do Meta Ads e do Analytics: um aviso basta.
+    if (!s.configured) return s.id === "creatives" || s.id === "paths" ? [] : [`Falta conectar: ${name}.`];
     if (s.since && s.since <= current.from && s.through! >= current.to) return [];
     if (syncing) return [`Buscando os dados de ${name}. A primeira busca pode levar alguns minutos.`];
     const until = s.through ? `tem dados só até ${day(s.through)}` : "ainda não trouxe dados";
@@ -513,6 +473,8 @@ const Content = ({ report }: { report: Report }) => {
     <div className="space-y-4">
       <Revenue report={report} />
       <Stats totals={totals} before={report.before} />
+
+      {report.paths && <Journey paths={report.paths} />}
 
       {series.length > 1 && (
         <Panel title="Investimento em anúncios por dia">

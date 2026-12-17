@@ -90,6 +90,8 @@ Todo dia, depois das 6h de Brasília, o servidor busca os dados até ontem na VT
 
 Os criativos do Meta vêm por anúncio, com 90 dias na primeira busca. As duas listas olham sempre os últimos 7 dias e só os ativos: os que gastaram mais de R$ 5 sem vender e os de maior ROAS com 3 compras ou mais. As imagens são carregadas do Meta, e o endereço delas é renovado a cada coleta.
 
+O mapa "Quem traz e quem fecha a venda" cruza, no GA4, a origem da primeira visita do cliente com a da visita em que ele comprou, com 90 dias na primeira busca. As visitas do meio não aparecem: para isso seria preciso exportar o GA4 para o BigQuery.
+
 Em "De onde vêm as sessões", o tráfego dos anúncios do Meta aparece num canal só, porque o Analytics não reconhece as UTMs e o espalha por vários. Campanhas que não estão na conta de anúncios conectada aparecem separadas, como "Meta Ads de outra conta".
 
 Da VTEX ficam só as somas por dia, situação e forma de pagamento. Nenhum dado de cliente é gravado.
