@@ -419,7 +419,10 @@ const Creatives = ({ noSales, topRoas, current }: NonNullable<Report["creatives"
           key={ad.id}
           ad={ad}
           highlight={`${ad.daysWithoutSales} dias sem vendas`}
-          facts={[[`Gasto de ${period({ from: ad.noSalesSince, to: current.to })}`, cents(ad.costWithoutSales)]]}
+          facts={[
+            ["Última venda", ad.lastSale ? `${day(ad.lastSale)}, ${cents(ad.lastSaleValue)}` : "Nenhuma em 90 dias"],
+            [`Gasto de ${period({ from: ad.noSalesSince, to: current.to })}`, cents(ad.costWithoutSales)],
+          ]}
         />
       )}
     </CreativeColumn>

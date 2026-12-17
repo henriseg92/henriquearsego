@@ -544,15 +544,16 @@ export function getReport(db, range, now = Date.now()) {
       )
       SELECT a.ad_id id, a.name, a.campaign, a.image, a.link, h.first, h.last_sale lastSale,
         sum(CASE WHEN d.date > coalesce(h.last_sale, '') THEN d.cost ELSE 0 END) costWithoutSales,
+        sum(CASE WHEN d.date = h.last_sale THEN d.value ELSE 0 END) lastSaleValue,
         sum(CASE WHEN d.date >= :from THEN d.cost ELSE 0 END) cost,
         sum(CASE WHEN d.date >= :from THEN d.conversions ELSE 0 END) conversions,
         sum(CASE WHEN d.date >= :from THEN d.value ELSE 0 END) value
       FROM pittol_active_ads a JOIN history h USING (ad_id) JOIN pittol_ad_days d USING (ad_id)
       WHERE d.date <= :to
       GROUP BY a.ad_id HAVING sum(CASE WHEN d.date >= :week THEN d.cost ELSE 0 END) > 0
-    `).all({ from: current.from, to: current.to, week }).map(({ first, lastSale, ...ad }) => {
+    `).all({ from: current.from, to: current.to, week }).map(({ first, ...ad }) => {
       // Dia seguinte ao da última venda ou, se nunca vendeu, o do primeiro gasto.
-      const noSalesSince = lastSale ? addDays(lastSale, 1) : first;
+      const noSalesSince = ad.lastSale ? addDays(ad.lastSale, 1) : first;
       return { ...ad, noSalesSince, daysWithoutSales: daysBetween(noSalesSince, current.to) };
     });
     const stopped = (ad) => ad.daysWithoutSales >= NO_SALES_DAYS;

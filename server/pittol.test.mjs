@@ -122,6 +122,7 @@ test("criativos: separa os parados há 7 dias dos de maior ROAS", () => {
     ["nunca-7", "2026-12-10", 7, 3],
     ["parou", "2026-12-06", 11, 1],
   ]);
+  assert.deepEqual(noSales.map((a) => [a.lastSale, a.lastSaleValue]), [["2026-12-09", 90], [null, 0], ["2026-12-05", 900]]);
   assert.deepEqual(topRoas.map((a) => [a.id, a.cost, a.value]), [["roas-20", 10, 200], ["roas-7", 10, 70]]);
   // No mês, quem vendeu muito e parou continua só na lista de parados.
   assert.ok(!getReport(db, "month", NOW).creatives.topRoas.some((a) => a.id === "parou"));

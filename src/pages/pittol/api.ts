@@ -39,6 +39,9 @@ export type Creative = {
   campaign: string;
   image: string;
   link: string;
+  /** Nula quando não vendeu nos 90 dias guardados. */
+  lastSale: string | null;
+  lastSaleValue: number;
   noSalesSince: string;
   daysWithoutSales: number;
   costWithoutSales: number;
