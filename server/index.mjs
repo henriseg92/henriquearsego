@@ -74,7 +74,7 @@ async function serveStatic(req, res) {
     "x-content-type-options": "nosniff",
     ...(asset.zipped && { vary: "accept-encoding" }),
     ...(zipped && { "content-encoding": "gzip" }),
-    ...(/^\/(admin|dashboard)(\/|$)/.test(pathname) && { "x-robots-tag": "noindex, nofollow", "x-frame-options": "DENY" }),
+    ...(/^\/(admin|dashboard)(\/|$)/i.test(pathname) && { "x-robots-tag": "noindex, nofollow, noarchive", "x-frame-options": "DENY" }),
   });
   res.end(req.method === "HEAD" ? undefined : body);
 }

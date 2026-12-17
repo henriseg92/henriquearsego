@@ -76,7 +76,7 @@ const sha = (value) => createHash("sha256").update(value).digest();
 const safeEqual = (a, b) => timingSafeEqual(sha(a), sha(b));
 
 function send(res, status, body, headers = {}) {
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers });
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex", ...headers });
   res.end(body === undefined ? undefined : JSON.stringify(body));
 }
 

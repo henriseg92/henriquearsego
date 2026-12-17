@@ -21,7 +21,7 @@ const queryClient = new QueryClient();
 const Analytics = () => {
   const { pathname } = useLocation();
   useEffect(() => {
-    if (!/^\/(admin|dashboard)(\/|$)/.test(pathname)) return startAnalytics(pathname);
+    if (!/^\/(admin|dashboard)(\/|$)/i.test(pathname)) return startAnalytics(pathname);
   }, [pathname]);
   return null;
 };
