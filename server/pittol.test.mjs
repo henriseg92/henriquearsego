@@ -172,7 +172,7 @@ test("resumo separa pedidos aprovados, pendentes e cancelados", () => {
 });
 
 test("reconhece os anúncios do Meta que o GA4 classifica errado", () => {
-  const META_ID = "120255822592990450";
+  const META_ID = "120000000000000001";
   const of = (source, medium, campaignId = "(not set)") => trafficChannel({ channel: "GA4", source, medium, campaignId });
   const meta = (campaign = "") => ({ channel: "meta", campaign });
   assert.deepEqual(of("meta | ig", "Instagram_Feed"), meta());
