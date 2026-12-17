@@ -48,6 +48,8 @@ export type Creative = {
   conversions: number;
   value: number;
 };
+/** Campanha, ou o canal inteiro quando o Analytics não informa a campanha (nome vazio). */
+export type Origin = { channel: string; name: string; newUsers: number; brought: number; closed: number; closedRevenue: number };
 export type Source = {
   id: SourceId;
   configured: boolean;
@@ -67,12 +69,11 @@ export type Report = {
   series: Day[];
   campaigns: Campaign[];
   creatives: (Period & { noSales: Creative[]; topRoas: Creative[] }) | null;
-  /** Canal da primeira visita do cliente e da visita em que ele comprou. Nulo quando faltam dias. */
+  /** De onde o cliente veio na primeira visita e na visita em que comprou. Nulo quando faltam dias. */
   paths: {
-    flows: { first: string; last: string; purchases: number; revenue: number }[];
-    arrivals: { channel: string; newUsers: number }[];
-    /** Sem nome: todas as campanhas do Meta de outra conta, juntas. */
-    campaigns: { channel: string; name: string; newUsers: number; brought: number; closed: number; closedRevenue: number }[];
+    origins: Origin[];
+    /** [posição em origins de quem trouxe, de quem fechou, compras]. */
+    flows: [number, number, number][];
   } | null;
   traffic: { name: string; sessions: number; purchases: number; revenue: number }[];
   payments: { name: string; orders: number; revenue: number }[];

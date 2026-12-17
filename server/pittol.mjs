@@ -640,46 +640,35 @@ export function getReport(db, range, now = Date.now()) {
       if (channel !== "meta" || !id || !ownMeta.size) return { channel, campaign };
       return ownMeta.has(id) ? { channel, campaign: ownMeta.get(id) } : { channel: "meta-other", campaign: "" };
     };
-    const flows = new Map();
-    const arrivals = new Map();
-    const campaigns = new Map();
-    const campaign = ({ channel, campaign: name }) => {
-      // Sem nome não dá para saber qual é. As de outra conta ficam juntas em uma linha.
-      if (!name && channel !== "meta-other") return null;
-      const key = JSON.stringify([channel, name]);
-      if (!campaigns.has(key)) campaigns.set(key, { channel, name, newUsers: 0, brought: 0, closed: 0, closedRevenue: 0 });
-      return campaigns.get(key);
+    const origins = new Map();
+    const index = (channel, id, name) => {
+      const origin = touch(channel, id, name);
+      const key = JSON.stringify([origin.channel, origin.campaign]);
+      if (!origins.has(key)) {
+        origins.set(key, { index: origins.size, channel: origin.channel, name: origin.campaign, newUsers: 0, brought: 0, closed: 0, closedRevenue: 0 });
+      }
+      return origins.get(key);
     };
+    const flows = new Map();
     for (const r of all(`
       SELECT first_channel, first_id, first_campaign, last_channel, last_id, last_campaign,
         sum(new_users) newUsers, sum(purchases) purchases, sum(revenue) revenue
       FROM pittol_paths WHERE ${when}
       GROUP BY first_channel, first_id, first_campaign, last_channel, last_id, last_campaign`, current)) {
-      const first = touch(r.first_channel, r.first_id, r.first_campaign);
-      const origin = campaign(first);
-      if (origin) {
-        origin.newUsers += r.newUsers;
-        origin.brought += r.purchases;
-      }
-      if (r.newUsers) arrivals.set(first.channel, (arrivals.get(first.channel) ?? 0) + r.newUsers);
+      const first = index(r.first_channel, r.first_id, r.first_campaign);
+      first.newUsers += r.newUsers;
+      first.brought += r.purchases;
       if (!r.last_channel) continue;
-      const last = touch(r.last_channel, r.last_id, r.last_campaign);
-      const closer = campaign(last);
-      if (closer) {
-        closer.closed += r.purchases;
-        closer.closedRevenue += r.revenue;
-      }
-      const key = JSON.stringify([first.channel, last.channel]);
-      const flow = flows.get(key) ?? { first: first.channel, last: last.channel, purchases: 0, revenue: 0 };
-      flow.purchases += r.purchases;
-      flow.revenue += r.revenue;
+      const last = index(r.last_channel, r.last_id, r.last_campaign);
+      last.closed += r.purchases;
+      last.closedRevenue += r.revenue;
+      const key = `${first.index}|${last.index}`;
+      const flow = flows.get(key) ?? [first.index, last.index, 0];
+      flow[2] += r.purchases;
       flows.set(key, flow);
     }
-    return {
-      flows: [...flows.values()].sort((a, b) => b.purchases - a.purchases),
-      arrivals: [...arrivals].map(([channel, newUsers]) => ({ channel, newUsers })).sort((a, b) => b.newUsers - a.newUsers),
-      campaigns: [...campaigns.values()],
-    };
+    // São milhares de combinações: cada uma vai como [posição de quem trouxe, posição de quem fechou, compras].
+    return { origins: [...origins.values()].map(({ index: _, ...origin }) => origin), flows: [...flows.values()] };
   };
 
   return {

@@ -329,12 +329,14 @@ test("caminho: separa quem trouxe de quem fechou", () => {
     row(ours, none, 30), row(["meta", "200", ""], none, 9), row(["Direct", "", ""], none, 5),
     row(ours, search, 0, 2, 200), row(search, search, 0, 1, 50), row(["Direct", "", ""], ours, 0, 1, 70),
   ]);
-  const { flows, arrivals, campaigns } = getReport(db, "7", NOW).paths;
-  assert.deepEqual(flows.map((f) => [f.first, f.last, f.purchases, f.revenue]), [["meta", "Paid Search", 2, 200], ["Direct", "meta", 1, 70], ["Paid Search", "Paid Search", 1, 50]]);
-  assert.deepEqual(arrivals, [{ channel: "meta", newUsers: 30 }, { channel: "meta-other", newUsers: 9 }, { channel: "Direct", newUsers: 5 }]);
-  assert.deepEqual(Object.fromEntries(campaigns.map((c) => [c.name || c.channel, [c.newUsers, c.brought, c.closed, c.closedRevenue]])), {
-    Social: [30, 2, 1, 70], Institucional: [0, 1, 3, 250], "meta-other": [9, 0, 0, 0],
+  const { origins, flows } = getReport(db, "7", NOW).paths;
+  const label = (o) => o.name || o.channel;
+  assert.deepEqual(Object.fromEntries(origins.map((o) => [label(o), [o.newUsers, o.brought, o.closed, o.closedRevenue]])), {
+    Social: [30, 2, 1, 70], "meta-other": [9, 0, 0, 0], Direct: [5, 1, 0, 0], Institucional: [0, 1, 3, 250],
   });
+  assert.deepEqual(flows.map(([first, last, purchases]) => `${label(origins[first])} > ${label(origins[last])}: ${purchases}`).sort(), [
+    "Direct > Social: 1", "Institucional > Institucional: 1", "Social > Institucional: 2",
+  ]);
 });
 
 test("banco antigo: descarta só o tráfego e busca os 180 dias de novo", async () => {
