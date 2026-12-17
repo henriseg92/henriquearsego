@@ -9,7 +9,7 @@ const RESYNC_DAYS = 14; // Pedidos são cancelados e conversões são atribuída
 const CHUNK_DAYS = 30;
 const RETRY_MS = 3_600_000;
 
-const GOOGLE_ADS_API = "https://googleads.googleapis.com/v27";
+const GOOGLE_ADS_API = "https://googleads.googleapis.com/v26";
 const META_API = "https://graph.facebook.com/v27.0";
 
 export const SOURCES = ["vtex", "google", "meta", "ga4"];

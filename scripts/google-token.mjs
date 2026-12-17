@@ -1,5 +1,6 @@
 // Autoriza a leitura do Google Ads e do GA4, testa as duas e grava tudo no .env.local.
-// Uso: npm run google-token
+// Uso: npm run google-token         (se já houver acesso no .env.local, só testa e copia)
+//      npm run google-token -- --novo  (pede uma nova autorização)
 //      npm run google-token -- <pasta com client_secret.json e developer_token.txt>
 // Nenhuma chave é mostrada na tela: no fim, as linhas do EasyPanel vão para a área de transferência.
 import { spawn, spawnSync } from "node:child_process";
@@ -23,7 +24,8 @@ const NAMES = [
 const env = Object.fromEntries(NAMES.map((name) => [name, process.env[name]?.trim() ?? ""]));
 if (process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID) env.GOOGLE_ADS_LOGIN_CUSTOMER_ID = process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID;
 
-const folder = process.argv[2];
+const renew = process.argv.includes("--novo");
+const folder = process.argv.slice(2).find((arg) => !arg.startsWith("--"));
 if (folder) {
   const { installed } = JSON.parse(readFileSync(join(folder, "client_secret.json"), "utf8"));
   if (!installed) throw new Error("O cliente OAuth precisa ser do tipo App para computador.");
@@ -117,7 +119,8 @@ function save() {
   writeFileSync(ENV_FILE, text);
 }
 
-server.listen(0, "127.0.0.1", () => {
+if (env.GOOGLE_REFRESH_TOKEN && !folder && !renew) await finish();
+else server.listen(0, "127.0.0.1", () => {
   redirect = `http://127.0.0.1:${server.address().port}`;
   const url = `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
     client_id: env.GOOGLE_CLIENT_ID,
