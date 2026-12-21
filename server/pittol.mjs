@@ -20,7 +20,7 @@ const CREATIVES_DAYS = 7; // As duas listas de criativos usam sempre os últimos
 const NO_SALES_MIN_COST = 5;
 const TOP_ROAS_MIN_SALES = 3; // Com uma venda e centavos de gasto, o ROAS passa de 1.000x e não diz nada.
 
-export const SOURCES = ["vtex", "google", "meta", "creatives", "ga4", "paths"];
+export const SOURCES = ["vtex", "google", "meta", "creatives", "ga4", "paths", "instagram"];
 export const RANGES = new Set(["1", "7", "14", "30", "month", "90"]);
 
 const REQUIRED = {
@@ -36,8 +36,11 @@ const REQUIRED = {
   creatives: ["PITTOL_META_ACCOUNT_ID", "PITTOL_META_TOKEN"],
   ga4: ["PITTOL_GA4_PROPERTY_ID", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"],
   paths: ["PITTOL_GA4_PROPERTY_ID", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"],
+  instagram: ["PITTOL_INSTAGRAM_ID", "PITTOL_META_TOKEN"],
 };
 const MAX_RIVAL_ADS = 500;
+const INSTAGRAM_DAYS = 90; // Posts publicados nesse prazo têm os números atualizados a cada coleta.
+const INSTAGRAM_METRICS = ["reach", "views", "saved", "shares", "total_interactions"];
 
 // O que não está em nenhuma das listas é pedido aprovado (pagamento confirmado em diante).
 const CANCELED = new Set(["canceled", "cancel", "canceling", "cancellation-requested", "request-cancel"]);
@@ -149,6 +152,22 @@ export function initPittol(db) {
       body TEXT NOT NULL,
       started TEXT NOT NULL,
       link TEXT NOT NULL
+    ) WITHOUT ROWID;
+    -- Posts do Instagram da loja (feed e reels) com os números da última coleta.
+    CREATE TABLE IF NOT EXISTS pittol_ig_posts (
+      post_id TEXT PRIMARY KEY,
+      posted TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      caption TEXT NOT NULL,
+      image TEXT NOT NULL,
+      link TEXT NOT NULL,
+      likes INTEGER NOT NULL,
+      comments INTEGER NOT NULL,
+      reach INTEGER,
+      views INTEGER,
+      saved INTEGER,
+      shares INTEGER,
+      interactions INTEGER
     ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS pittol_traffic (
       date TEXT NOT NULL,
@@ -285,6 +304,26 @@ export function saveRivalAds(db, ads, checked) {
       INSERT INTO pittol_sync (source, since, through, last_ok, error) VALUES ('rivals', ?, ?, ?, NULL)
       ON CONFLICT (source) DO UPDATE SET since = excluded.since, through = excluded.through, last_ok = excluded.last_ok, error = NULL
     `).run(checked, checked, Date.now());
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/** Troca os posts do Instagram pelos recém-coletados e registra o período que eles cobrem. */
+export function saveInstagramPosts(db, posts, from, to) {
+  db.exec("BEGIN");
+  try {
+    db.exec("DELETE FROM pittol_ig_posts");
+    const statement = db.prepare("INSERT OR REPLACE INTO pittol_ig_posts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    for (const p of posts) {
+      statement.run(p.id, p.posted, p.kind, p.caption, p.image, p.link, p.likes, p.comments, p.reach, p.views, p.saved, p.shares, p.interactions);
+    }
+    db.prepare(`
+      INSERT INTO pittol_sync (source, since, through) VALUES ('instagram', ?, ?)
+      ON CONFLICT (source) DO UPDATE SET since = excluded.since, through = excluded.through
+    `).run(from, to);
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -550,6 +589,53 @@ export function createCollectors(rawEnv, { fetcher = fetch, retryDelay = 1000 } 
       return [...rows.values()];
     },
 
+    /**
+     * Posts do feed e reels publicados desde a data dada, com alcance, visualizações, salvamentos e compartilhamentos.
+     * Stories ficam fora: somem em 24 horas e os números deles também.
+     */
+    async instagram(since) {
+      const auth = { headers: { authorization: `Bearer ${env.PITTOL_META_TOKEN}` } };
+      const fields = "id,caption,media_type,media_product_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count";
+      const media = [];
+      let url = `${META_API}/${digits("PITTOL_INSTAGRAM_ID")}/media?${new URLSearchParams({ fields, limit: "50" })}`;
+      // Vem do mais novo para o mais antigo: para no primeiro post anterior ao prazo.
+      while (url) {
+        const body = await call(url, auth);
+        if (!Array.isArray(body.data)) throw new Error("O Instagram respondeu em um formato inesperado.");
+        const page = body.data.filter((m) => localDate(Date.parse(m.timestamp)) >= since);
+        media.push(...page);
+        url = page.length === body.data.length && body.paging?.next ? body.paging.next : "";
+      }
+      const posts = [];
+      for (const m of media.filter((m) => m.media_product_type !== "STORY")) {
+        // Post antigo ou de antes da conta virar comercial não tem estatísticas: fica só com curtidas e comentários.
+        const stats = await call(`${META_API}/${m.id}/insights?metric=${INSTAGRAM_METRICS.join(",")}`, auth).then(
+          (body) => Object.fromEntries((body.data ?? []).map((d) => [d.name, num(d.values?.[0]?.value ?? d.total_value?.value)])),
+          (error) => {
+            if (error.status === 400) return {};
+            throw error;
+          },
+        );
+        const stat = (name) => (name in stats ? stats[name] : null);
+        posts.push({
+          id: String(m.id),
+          posted: new Date(Date.parse(m.timestamp)).toISOString(),
+          kind: m.media_product_type === "REELS" ? "reels" : m.media_type === "CAROUSEL_ALBUM" ? "carousel" : m.media_type === "VIDEO" ? "video" : "image",
+          caption: String(m.caption ?? "").trim().slice(0, 600),
+          image: https(m.thumbnail_url) || https(m.media_url),
+          link: https(m.permalink),
+          likes: num(m.like_count),
+          comments: num(m.comments_count),
+          reach: stat("reach"),
+          views: stat("views"),
+          saved: stat("saved"),
+          shares: stat("shares"),
+          interactions: stat("total_interactions"),
+        });
+      }
+      return posts;
+    },
+
     /** De onde o cliente veio na primeira visita e de onde veio na visita em que comprou. */
     async paths(from, to) {
       const visit = (prefix) => ["DefaultChannelGroup", "SourceMedium", "CampaignName", "CampaignId"].map((name) => prefix + name);
@@ -683,6 +769,16 @@ export function getReport(db, range, now = Date.now()) {
     return { checked: s.through, ads: db.prepare("SELECT ad_id id, page, title, body, started, link FROM pittol_rival_ads ORDER BY started, ad_id").all() };
   };
 
+  /** Posts do Instagram publicados no período, com os números da última coleta. */
+  const instagram = () => {
+    const s = sync.get("instagram");
+    if (!s?.through || s.since > current.from) return null;
+    // A data guardada é a do Meta, em UTC: o dia de Brasília sai dela na hora de filtrar e na tela.
+    const posts = db.prepare("SELECT post_id id, posted, kind, caption, image, link, likes, comments, reach, views, saved, shares, interactions FROM pittol_ig_posts ORDER BY posted DESC").all();
+    const local = (posted) => localDate(Date.parse(posted));
+    return { checked: s.through, posts: posts.filter((p) => local(p.posted) >= current.from && local(p.posted) <= current.to).map((p) => ({ ...p, date: local(p.posted) })) };
+  };
+
   /** Quem trouxe o cliente (primeira visita) e quem fechou a venda (visita da compra), por canal e por campanha. */
   const paths = () => {
     if (!covers("paths", current)) return null;
@@ -729,6 +825,7 @@ export function getReport(db, range, now = Date.now()) {
     creatives: creatives(),
     paths: paths(),
     rivals: rivals(),
+    instagram: instagram(),
     totals: totals(current),
     before: totals(previous),
     lastYear: { ...lastYear, revenue: totals(lastYear).vtex?.revenue ?? null },
@@ -772,6 +869,13 @@ export function createPittol({ db, env = process.env, collectors = createCollect
     const yesterday = addDays(localDate(clock()), -1);
     mark(source, { last_try: clock() });
     try {
+      if (source === "instagram") {
+        const from = addDays(localDate(clock()), -INSTAGRAM_DAYS);
+        saveInstagramPosts(db, await collectors.instagram(from), from, localDate(clock()));
+        mark(source, { last_ok: clock(), error: null });
+        log.log("Pittol: instagram atualizado.");
+        return;
+      }
       if (source === "creatives") saveActiveAds(db, await collectors.activeAds(clock()));
       const through = state(source).through;
       let from = through ? addDays(through < yesterday ? through : yesterday, 1 - RESYNC_DAYS) : addDays(yesterday, 1 - (SHORT_BACKFILL.has(source) ? SHORT_BACKFILL_DAYS : BACKFILL_DAYS));

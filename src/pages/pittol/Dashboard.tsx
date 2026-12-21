@@ -10,6 +10,7 @@ import { cents, CHANNEL_COLORS, compact, day, fullDay, integer, money, OTHER_MET
 import { Arrange } from "./Arrange";
 import { useOrder, type Block } from "./order";
 import Journey from "./Journey";
+import InstagramPanel from "./Instagram";
 import RivalsPanel from "./Rivals";
 
 const RANGES: { value: Range; label: string }[] = [
@@ -20,7 +21,7 @@ const RANGES: { value: Range; label: string }[] = [
   { value: "month", label: "Mês" },
   { value: "90", label: "90 dias" },
 ];
-const SOURCE_NAMES: Record<SourceId, string> = { vtex: "VTEX", google: "Google Ads", meta: "Meta Ads", creatives: "Criativos do Meta", ga4: "Analytics", paths: "Caminho das compras" };
+const SOURCE_NAMES: Record<SourceId, string> = { vtex: "VTEX", google: "Google Ads", meta: "Meta Ads", creatives: "Criativos do Meta", ga4: "Analytics", paths: "Caminho das compras", instagram: "Instagram" };
 const CHANNELS: Channel[] = ["google", "meta"];
 const FEW_CAMPAIGNS = 10;
 const FEW_CREATIVES = 6;
@@ -582,6 +583,7 @@ const Content = ({ report, arranging, onDone }: { report: Report; arranging: boo
     },
     { id: "criativos", title: "Criativos do Meta", node: report.creatives && <Creatives {...report.creatives} /> },
     { id: "concorrentes", title: "Anúncios dos concorrentes no Meta", node: report.rivals && <RivalsPanel rivals={report.rivals} /> },
+    { id: "instagram", title: "Posts do Instagram (orgânico)", node: report.instagram && <InstagramPanel instagram={report.instagram} current={report.current} /> },
     { id: "pedidos", title: "Pedidos e formas de pagamento", node: totals.vtex && <Orders vtex={totals.vtex} payments={report.payments} /> },
     { id: "campanhas", title: "Campanhas", node: report.campaigns.length > 0 && <Campaigns campaigns={report.campaigns} /> },
     {

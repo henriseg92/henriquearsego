@@ -398,3 +398,42 @@ test("a senha da Pittol não abre o /admin, nem o contrário", async () => {
   assert.equal((await fetch(`${base}/pittol/refresh`, { method: "POST" })).status, 401);
   server.close();
 });
+
+test("instagram: busca feed e reels do prazo, com estatísticas quando o Meta tem", async () => {
+  const media = [
+    { id: "1", media_type: "IMAGE", media_product_type: "STORY", timestamp: "2026-12-16T12:00:00+0000", media_url: "https://x/s.jpg" },
+    { id: "2", media_type: "CAROUSEL_ALBUM", media_product_type: "FEED", caption: " Tênis ", timestamp: "2026-12-16T02:00:00+0000", media_url: "https://x/2.jpg", permalink: "https://ig/2", like_count: 9, comments_count: 1 },
+    { id: "3", media_type: "VIDEO", media_product_type: "REELS", timestamp: "2026-12-10T12:00:00+0000", media_url: "https://x/3.mp4", thumbnail_url: "https://x/3.jpg", permalink: "https://ig/3" },
+    { id: "4", media_type: "IMAGE", media_product_type: "FEED", timestamp: "2026-09-01T12:00:00+0000", media_url: "https://x/4.jpg" },
+  ];
+  const urls = [];
+  const fetcher = async (url) => {
+    urls.push(url);
+    const json = (status, body) => ({ ok: status === 200, status, json: async () => body });
+    if (url.includes("/media?")) {
+      const second = url.includes("after=p2");
+      return json(200, { data: second ? media.slice(2) : media.slice(0, 2), paging: { next: second ? "https://graph.facebook.com/v27.0/99/media?after=p3" : "https://graph.facebook.com/v27.0/99/media?after=p2" } });
+    }
+    if (url.includes("/3/insights")) return json(400, { error: { message: "sem estatísticas" } });
+    return json(200, { data: [{ name: "reach", values: [{ value: 120 }] }, { name: "saved", values: [{ value: 4 }] }, { name: "shares", total_value: { value: 2 } }] });
+  };
+  const collectors = createCollectors({ PITTOL_INSTAGRAM_ID: "99", PITTOL_META_TOKEN: "t" }, { fetcher, retryDelay: 0 });
+  const posts = await collectors.instagram("2026-09-18");
+  assert.equal(urls.filter((u) => u.includes("after=p3")).length, 0); // Parou no post antigo.
+  assert.deepEqual(posts.map((p) => [p.id, p.kind, p.image, p.reach, p.saved, p.shares, p.views]), [
+    ["2", "carousel", "https://x/2.jpg", 120, 4, 2, null],
+    ["3", "reels", "https://x/3.jpg", null, null, null, null],
+  ]);
+  assert.equal(posts[0].caption, "Tênis");
+
+  const db = openDb(":memory:");
+  const env = { PITTOL_INSTAGRAM_ID: "99", PITTOL_META_TOKEN: "t" };
+  const service = createPittol({ db, env, collectors: { instagram: async () => posts }, clock: () => NOW, log: quiet });
+  assert.equal(service.report("7").instagram, null);
+  await service.sync();
+  const { checked, posts: shown } = service.report("7").instagram;
+  assert.equal(checked, "2026-12-17");
+  // 02h UTC de 16/12 ainda é 15/12 em Brasília.
+  assert.deepEqual(shown.map((p) => [p.id, p.date]), [["2", "2026-12-15"], ["3", "2026-12-10"]]);
+  assert.equal(service.report("1").instagram.posts.length, 0);
+});

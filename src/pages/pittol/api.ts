@@ -1,7 +1,7 @@
 import { requester } from "@/lib/painel-api";
 
 export type Range = "1" | "7" | "14" | "30" | "month" | "90";
-export type SourceId = "vtex" | "google" | "meta" | "creatives" | "ga4" | "paths";
+export type SourceId = "vtex" | "google" | "meta" | "creatives" | "ga4" | "paths" | "instagram";
 export type Channel = "google" | "meta";
 
 type Period = { from: string; to: string };
@@ -77,6 +77,24 @@ export type Report = {
   } | null;
   /** Anúncios ativos dos concorrentes na última busca do Claude; nulo enquanto não houver nenhuma. */
   rivals: { checked: string; ads: { id: string; page: string; title: string; body: string; started: string; link: string }[] } | null;
+  /** Posts do feed e reels publicados no período, com os números da última coleta. Estatísticas nulas quando o Meta não as tem. */
+  instagram: {
+    checked: string;
+    posts: {
+      id: string;
+      date: string;
+      kind: "image" | "carousel" | "video" | "reels";
+      caption: string;
+      image: string;
+      link: string;
+      likes: number;
+      comments: number;
+      reach: number | null;
+      views: number | null;
+      saved: number | null;
+      shares: number | null;
+    }[];
+  } | null;
   traffic: { name: string; sessions: number; purchases: number; revenue: number }[];
   payments: { name: string; orders: number; revenue: number }[];
   syncing: boolean;
