@@ -1,12 +1,14 @@
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowDown, ArrowUp, RefreshCw } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, LayoutList, RefreshCw } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { BarRow, Empty, Panel, Segmented, Table } from "@/components/painel";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { getReport, refresh, type Ads, type Channel, type Creative, type Day, type Range, type Report, type Source, type SourceId, type Totals } from "./api";
 import { cents, CHANNEL_COLORS, compact, day, fullDay, integer, money, OTHER_META, percent, period, ratio, roas, TRAFFIC_NAMES } from "./format";
+import { Arrange } from "./Arrange";
+import { useOrder, type Block } from "./order";
 import Journey from "./Journey";
 
 const RANGES: { value: Range; label: string }[] = [
@@ -531,86 +533,120 @@ const Problems = ({ sources, current, syncing }: { sources: Source[]; current: R
   );
 };
 
-const Content = ({ report }: { report: Report }) => {
+const Content = ({ report, arranging, onDone }: { report: Report; arranging: boolean; onDone: () => void }) => {
   const { totals, series } = report;
   const channels = CHANNELS.filter((c) => totals[c]);
   const has = (key: keyof Day) => series.some((d) => d[key] !== null);
+  // Ordem padrão. Um bloco sem dados some, mas guarda o lugar na ordem da pessoa.
+  const all: (Block & { node: ReactNode | false })[] = [
+    { id: "receita", title: "Receita na loja", node: <Revenue report={report} /> },
+    { id: "indicadores", title: "Indicadores", node: <Stats totals={totals} before={report.before} /> },
+    { id: "caminho", title: "Quem traz e quem fecha a venda", node: report.paths && <Journey paths={report.paths} /> },
+    {
+      id: "investimento",
+      title: "Investimento em anúncios por dia",
+      node: series.length > 1 && (
+          <Panel title="Investimento em anúncios por dia">
+            {has("google") || has("meta") ? (
+              <Daily
+                days={series}
+                label="Investimento por dia em cada plataforma"
+                series={CHANNELS.filter(has).map((key) => ({ key, name: SOURCE_NAMES[key], color: CHANNEL_COLORS[key] }))}
+              />
+            ) : (
+              <Empty>Aparece aqui quando o Google Ads ou o Meta Ads estiver conectado.</Empty>
+            )}
+          </Panel>
+      ),
+    },
+    {
+      id: "plataformas",
+      title: "Plataformas de anúncio",
+      node: channels.length > 0 && (
+          <Panel
+            title="Plataformas de anúncio"
+            hint="Google e Meta podem contar a mesma venda. Por isso, a soma das duas não é a receita da loja."
+          >
+            <Table
+              head={["Plataforma", ...ADS_HEAD]}
+              rows={channels.map((c) => [<ChannelName channel={c}>{SOURCE_NAMES[c]}</ChannelName>, ...adsCells(totals[c]!)])}
+            />
+          </Panel>
+      ),
+    },
+    {
+      id: "google",
+      title: "Google Ads: campanhas em destaque",
+      node: totals.google && <GoogleRanking campaigns={report.campaigns} range={`Período escolhido (${period(report.current)})`} />,
+    },
+    { id: "criativos", title: "Criativos do Meta", node: report.creatives && <Creatives {...report.creatives} /> },
+    { id: "pedidos", title: "Pedidos e formas de pagamento", node: totals.vtex && <Orders vtex={totals.vtex} payments={report.payments} /> },
+    { id: "campanhas", title: "Campanhas", node: report.campaigns.length > 0 && <Campaigns campaigns={report.campaigns} /> },
+    {
+      id: "sessoes",
+      title: "De onde vêm as sessões",
+      node: report.traffic.length > 0 && (
+          <Panel title="De onde vêm as sessões" hint="Compras e receita são as medidas pelo Analytics, não as da VTEX.">
+            <Table
+              head={["Canal", "Sessões", "Compras", "Taxa", "Receita"]}
+              rows={report.traffic.map((t) => [
+                TRAFFIC_NAMES[t.name] ?? t.name,
+                integer(t.sessions),
+                integer(t.purchases),
+                percent(ratio(t.purchases, t.sessions)),
+                cents(t.revenue),
+              ])}
+            />
+            {report.traffic.some((t) => t.name === OTHER_META) && (
+              <p className="mt-3 text-sm text-muted-foreground">
+                “Meta Ads de outra conta” são anúncios que levam à loja, mas não estão na conta de anúncios conectada. O gasto deles não entra no
+                investimento.
+              </p>
+            )}
+          </Panel>
+      ),
+    },
+    {
+      id: "dia-a-dia",
+      title: "Dia a dia",
+      node: (
+            <Panel title="Dia a dia">
+              <div className="max-h-[28rem] overflow-y-auto">
+                <Table
+                  head={["Dia", "Receita", "Um ano antes", "Pedidos", "Google Ads", "Meta Ads", "Receita ÷ investimento", "Sessões"]}
+                  rows={[...series].reverse().map((d) => [
+                    day(d.date),
+                    cents(d.revenue),
+                    cents(d.revenueLastYear),
+                    integer(d.orders),
+                    cents(d.google),
+                    cents(d.meta),
+                    roas(d.google === null || d.meta === null ? null : ratio(d.revenue, d.google + d.meta)),
+                    integer(d.sessions),
+                  ])}
+                />
+              </div>
+            </Panel>
+      ),
+    },
+  ];
+  const { order, save, custom } = useOrder(all.map((b) => b.id));
+  const blocks = order.map((id) => all.find((b) => b.id === id)!).filter((b) => b.node);
+  /** Troca entre os blocos visíveis, mantendo os escondidos no lugar. */
+  const move = (from: number, to: number) => {
+    const ids = blocks.map((b) => b.id);
+    const [id] = ids.splice(from, 1);
+    ids.splice(to, 0, id);
+    const slots = order.map((other) => ids.includes(other));
+    let next = 0;
+    save(order.map((other, k) => (slots[k] ? ids[next++] : other)));
+  };
+  if (arranging) return <Arrange blocks={blocks} onMove={move} onReset={() => save(null)} onDone={onDone} custom={custom} />;
   return (
     <div className="space-y-4">
-      <Revenue report={report} />
-      <Stats totals={totals} before={report.before} />
-
-      {report.paths && <Journey paths={report.paths} />}
-
-      {series.length > 1 && (
-        <Panel title="Investimento em anúncios por dia">
-          {has("google") || has("meta") ? (
-            <Daily
-              days={series}
-              label="Investimento por dia em cada plataforma"
-              series={CHANNELS.filter(has).map((key) => ({ key, name: SOURCE_NAMES[key], color: CHANNEL_COLORS[key] }))}
-            />
-          ) : (
-            <Empty>Aparece aqui quando o Google Ads ou o Meta Ads estiver conectado.</Empty>
-          )}
-        </Panel>
-      )}
-
-      {channels.length > 0 && (
-        <Panel
-          title="Plataformas de anúncio"
-          hint="Google e Meta podem contar a mesma venda. Por isso, a soma das duas não é a receita da loja."
-        >
-          <Table
-            head={["Plataforma", ...ADS_HEAD]}
-            rows={channels.map((c) => [<ChannelName channel={c}>{SOURCE_NAMES[c]}</ChannelName>, ...adsCells(totals[c]!)])}
-          />
-        </Panel>
-      )}
-
-      {totals.google && <GoogleRanking campaigns={report.campaigns} range={`Período escolhido (${period(report.current)})`} />}
-      {report.creatives && <Creatives {...report.creatives} />}
-      {totals.vtex && <Orders vtex={totals.vtex} payments={report.payments} />}
-      {report.campaigns.length > 0 && <Campaigns campaigns={report.campaigns} />}
-
-      {report.traffic.length > 0 && (
-        <Panel title="De onde vêm as sessões" hint="Compras e receita são as medidas pelo Analytics, não as da VTEX.">
-          <Table
-            head={["Canal", "Sessões", "Compras", "Taxa", "Receita"]}
-            rows={report.traffic.map((t) => [
-              TRAFFIC_NAMES[t.name] ?? t.name,
-              integer(t.sessions),
-              integer(t.purchases),
-              percent(ratio(t.purchases, t.sessions)),
-              cents(t.revenue),
-            ])}
-          />
-          {report.traffic.some((t) => t.name === OTHER_META) && (
-            <p className="mt-3 text-sm text-muted-foreground">
-              “Meta Ads de outra conta” são anúncios que levam à loja, mas não estão na conta de anúncios conectada. O gasto deles não entra no
-              investimento.
-            </p>
-          )}
-        </Panel>
-      )}
-
-      <Panel title="Dia a dia">
-        <div className="max-h-[28rem] overflow-y-auto">
-          <Table
-            head={["Dia", "Receita", "Um ano antes", "Pedidos", "Google Ads", "Meta Ads", "Receita ÷ investimento", "Sessões"]}
-            rows={[...series].reverse().map((d) => [
-              day(d.date),
-              cents(d.revenue),
-              cents(d.revenueLastYear),
-              integer(d.orders),
-              cents(d.google),
-              cents(d.meta),
-              roas(d.google === null || d.meta === null ? null : ratio(d.revenue, d.google + d.meta)),
-              integer(d.sessions),
-            ])}
-          />
-        </div>
-      </Panel>
+      {blocks.map((b) => (
+        <Fragment key={b.id}>{b.node}</Fragment>
+      ))}
     </div>
   );
 };
@@ -618,6 +654,7 @@ const Content = ({ report }: { report: Report }) => {
 const Dashboard = ({ onLogout }: { onLogout: () => void }) => {
   const client = useQueryClient();
   const [range, setRange] = useState<Range>("7");
+  const [arranging, setArranging] = useState(false);
   const { data, error, isPlaceholderData } = useQuery({
     queryKey: ["pittol", range],
     queryFn: () => getReport(range),
@@ -645,7 +682,11 @@ const Dashboard = ({ onLogout }: { onLogout: () => void }) => {
             </p>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="ghost" size="sm" aria-pressed={arranging} onClick={() => setArranging(!arranging)}>
+            <LayoutList aria-hidden className="mr-2 h-4 w-4" />
+            Organizar painéis
+          </Button>
           <Button variant="ghost" size="sm" disabled={busy} onClick={() => update.mutate()}>
             <RefreshCw aria-hidden className={cn("mr-2 h-4 w-4", busy && "motion-safe:animate-spin")} />
             {busy ? "Atualizando…" : "Atualizar"}
@@ -680,7 +721,7 @@ const Dashboard = ({ onLogout }: { onLogout: () => void }) => {
       {data ? (
         <div className={cn("transition-opacity", isPlaceholderData && "opacity-50")}>
           <Problems sources={data.sources} current={data.current} syncing={data.syncing} />
-          <Content report={data} />
+          <Content report={data} arranging={arranging} onDone={() => setArranging(false)} />
         </div>
       ) : (
         !error && <p className="text-sm text-muted-foreground">Carregando…</p>
