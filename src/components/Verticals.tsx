@@ -1,11 +1,13 @@
 import { motion } from "framer-motion";
-import { Cpu, Building2, HeartPulse, Dumbbell, Factory, ShoppingCart } from "lucide-react";
+import { Link } from "react-router-dom";
+import { ArrowRight, Cpu, Building2, HeartPulse, Dumbbell, Factory, ShoppingCart } from "lucide-react";
 
 const verticals = [
   {
     category: "E-commerce",
     icon: ShoppingCart,
     description: "Funil de compra otimizado do clique ao checkout, com ROAS e ticket médio como métrica que importa — não sessão.",
+    link: "/ecommerce",
   },
   {
     category: "Tecnologia & Fintech",
@@ -76,6 +78,15 @@ const Verticals = () => {
               <p className="text-sm text-muted-foreground leading-relaxed">
                 {v.description}
               </p>
+              {"link" in v && v.link && (
+                <Link
+                  to={v.link}
+                  className="mt-4 inline-flex items-center gap-1.5 text-sm font-medium text-accent hover:underline"
+                >
+                  Ver como funciona
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
+              )}
             </motion.div>
           ))}
         </div>

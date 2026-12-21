@@ -126,9 +126,36 @@ for (const p of posts) {
   );
 }
 
+// /ecommerce — mesmo título e descrição de src/pages/Ecommerce.tsx
+const ECOMMERCE_TITLE = "Tráfego pago para e-commerce com receita real | Henrique Arsego";
+const ECOMMERCE_DESCRIPTION =
+  "Gestão de Google Ads e Meta Ads para lojas virtuais com painel diário que cruza a receita aprovada da loja com o investimento — sem contar a mesma venda duas vezes.";
+write(
+  "ecommerce/index.html",
+  render({
+    title: ECOMMERCE_TITLE,
+    description: ECOMMERCE_DESCRIPTION,
+    path: "/ecommerce",
+    type: "website",
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@type": "Service",
+      name: "Tráfego pago para e-commerce",
+      description: ECOMMERCE_DESCRIPTION,
+      url: `${SITE_URL}/ecommerce`,
+      provider: { "@type": "Person", name: AUTHOR, url: SITE_URL },
+      areaServed: "BR",
+    },
+    body: `<main><h1>Veja todo dia quanto cada real em anúncio virou venda aprovada na sua loja.</h1><p>${esc(
+      ECOMMERCE_DESCRIPTION,
+    )}</p></main>`,
+  }),
+);
+
 // sitemap.xml
 const urls = [
   { loc: "/", lastmod: null },
+  { loc: "/ecommerce", lastmod: null },
   { loc: "/blog", lastmod: posts[0]?.date ?? null },
   ...posts.map((p) => ({ loc: `/blog/${p.slug}`, lastmod: p.updated || p.date })),
   { loc: "/politica-de-privacidade", lastmod: null },

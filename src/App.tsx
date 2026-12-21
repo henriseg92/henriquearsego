@@ -9,6 +9,7 @@ import Index from "./pages/Index";
 import NotFound from "./pages/NotFound";
 import PoliticaPrivacidade from "./pages/PoliticaPrivacidade";
 import Blog from "./pages/Blog";
+import Ecommerce from "./pages/Ecommerce";
 import BlogPost from "./pages/BlogPost";
 
 // Fora do pacote principal: quem visita o site não baixa o painel.
@@ -36,6 +37,7 @@ const App = () => (
         <Routes>
           <Route path="/" element={<Index />} />
           <Route path="/politica-de-privacidade" element={<PoliticaPrivacidade />} />
+          <Route path="/ecommerce" element={<Ecommerce />} />
           <Route path="/blog" element={<Blog />} />
           <Route path="/blog/:slug" element={<BlogPost />} />
           <Route
