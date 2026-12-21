@@ -340,6 +340,42 @@ test("caminho: separa quem trouxe de quem fechou", () => {
   ]);
 });
 
+test("concorrentes: busca na Biblioteca de Anúncios e troca a lista inteira", async () => {
+  const pages = [
+    { data: [{ id: "11", page_name: "Loja A", ad_delivery_start_time: "2026-11-20", ad_creative_link_titles: ["", "Tênis"], ad_creative_bodies: ["Frete grátis"] }], paging: { next: "https://graph.facebook.com/next" } },
+    { data: [{ id: "12", page_name: "Loja A", ad_delivery_start_time: "2026-12-15T10:00:00+0000" }] },
+  ];
+  const env = { ...ENV, PITTOL_COMPETITORS: "123, 456" };
+  const requests = [];
+  const rival = createCollectors(env, { fetcher: async (url) => (requests.push(new URL(url)), json(pages[requests.length - 1])), retryDelay: 0 });
+  assert.deepEqual(await rival.rivals(NOW), [
+    { id: "11", page: "Loja A", title: "Tênis", body: "Frete grátis", started: "2026-11-20", link: "https://www.facebook.com/ads/library/?id=11" },
+    { id: "12", page: "Loja A", title: "", body: "", started: "2026-12-15", link: "https://www.facebook.com/ads/library/?id=12" },
+  ]);
+  assert.equal(requests[0].pathname.endsWith("/ads_archive"), true);
+  assert.equal(requests[0].searchParams.get("search_page_ids"), '["123","456"]');
+  assert.equal(requests[1].href, "https://graph.facebook.com/next");
+
+  const db = openDb(":memory:");
+  initPittol(db);
+  assert.equal(getReport(db, "7", NOW).rivals, null);
+  let refused = false;
+  const service = createPittol({
+    db,
+    env: { PITTOL_COMPETITORS: "123", PITTOL_META_TOKEN: "t" },
+    collectors: { rivals: async () => { if (refused) throw new Error("sem permissão"); return [{ id: "1", page: "A", title: "", body: "", started: "2026-12-01", link: "l" }]; } },
+    clock: () => NOW,
+    log: quiet,
+  });
+  await service.sync();
+  assert.deepEqual(JSON.parse(JSON.stringify(service.report("7").rivals)), { checked: "2026-12-16", ads: [{ id: "1", page: "A", title: "", body: "", started: "2026-12-01", link: "l" }] });
+  refused = true;
+  await service.sync();
+  // A falha guarda a última lista e mostra o erro.
+  assert.equal(service.report("7").rivals.ads.length, 1);
+  assert.equal(service.report("7").sources.find((s) => s.id === "rivals").error, "sem permissão");
+});
+
 test("banco antigo: descarta só o tráfego e busca os 180 dias de novo", async () => {
   const db = openDb(":memory:");
   initPittol(db);

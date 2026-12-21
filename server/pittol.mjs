@@ -20,7 +20,7 @@ const CREATIVES_DAYS = 7; // As duas listas de criativos usam sempre os últimos
 const NO_SALES_MIN_COST = 5;
 const TOP_ROAS_MIN_SALES = 3; // Com uma venda e centavos de gasto, o ROAS passa de 1.000x e não diz nada.
 
-export const SOURCES = ["vtex", "google", "meta", "creatives", "ga4", "paths"];
+export const SOURCES = ["vtex", "google", "meta", "creatives", "ga4", "paths", "rivals"];
 export const RANGES = new Set(["1", "7", "14", "30", "month", "90"]);
 
 const REQUIRED = {
@@ -36,7 +36,10 @@ const REQUIRED = {
   creatives: ["PITTOL_META_ACCOUNT_ID", "PITTOL_META_TOKEN"],
   ga4: ["PITTOL_GA4_PROPERTY_ID", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"],
   paths: ["PITTOL_GA4_PROPERTY_ID", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"],
+  // IDs das páginas, separados por vírgula. Ficam fora do código, que é público.
+  rivals: ["PITTOL_COMPETITORS", "PITTOL_META_TOKEN"],
 };
+const MAX_RIVAL_ADS = 300;
 
 // O que não está em nenhuma das listas é pedido aprovado (pagamento confirmado em diante).
 const CANCELED = new Set(["canceled", "cancel", "canceling", "cancellation-requested", "request-cancel"]);
@@ -140,6 +143,15 @@ export function initPittol(db) {
       image TEXT NOT NULL,
       link TEXT NOT NULL
     ) WITHOUT ROWID;
+    -- Anúncios ativos dos concorrentes na última coleta.
+    CREATE TABLE IF NOT EXISTS pittol_rival_ads (
+      ad_id TEXT PRIMARY KEY,
+      page TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      started TEXT NOT NULL,
+      link TEXT NOT NULL
+    ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS pittol_traffic (
       date TEXT NOT NULL,
       channel TEXT NOT NULL,
@@ -240,6 +252,20 @@ export function saveActiveAds(db, ads) {
     db.exec("DELETE FROM pittol_active_ads");
     const statement = db.prepare("INSERT INTO pittol_active_ads VALUES (?, ?, ?, ?, ?)");
     for (const ad of ads) statement.run(ad.id, ad.name, ad.campaign, ad.image, ad.link);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/** Troca os anúncios dos concorrentes pelos recém-coletados. */
+export function saveRivalAds(db, ads) {
+  db.exec("BEGIN");
+  try {
+    db.exec("DELETE FROM pittol_rival_ads");
+    const statement = db.prepare("INSERT OR REPLACE INTO pittol_rival_ads VALUES (?, ?, ?, ?, ?, ?)");
+    for (const ad of ads) statement.run(ad.id, ad.page, ad.title, ad.body, ad.started, ad.link);
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -484,6 +510,40 @@ export function createCollectors(rawEnv, { fetcher = fetch, retryDelay = 1000 } 
         }));
     },
 
+    /** Biblioteca de Anúncios. Fora da Europa, o Meta pode não liberar anúncios comerciais pela API. */
+    async rivals(now = Date.now()) {
+      const pages = env.PITTOL_COMPETITORS.split(",").map((id) => id.replace(/\D/g, "")).filter(Boolean);
+      let url =
+        `${META_API}/ads_archive?` +
+        new URLSearchParams({
+          search_page_ids: JSON.stringify(pages),
+          ad_reached_countries: JSON.stringify(["BR"]),
+          ad_active_status: "ACTIVE",
+          ad_type: "ALL",
+          fields: "id,page_name,ad_delivery_start_time,ad_creative_link_titles,ad_creative_bodies,ad_snapshot_url",
+          limit: "100",
+        });
+      const ads = [];
+      while (url && ads.length < MAX_RIVAL_ADS) {
+        const body = await call(url, { headers: { authorization: `Bearer ${env.PITTOL_META_TOKEN}` } });
+        if (!Array.isArray(body.data)) throw new Error("O Meta respondeu em um formato inesperado.");
+        ads.push(...body.data);
+        url = body.paging?.next ?? "";
+      }
+      const first = (list) => (Array.isArray(list) ? list.find((text) => text?.trim()) ?? "" : "").trim();
+      return ads.map((ad) => ({
+        id: String(ad.id),
+        page: ad.page_name ?? "",
+        title: first(ad.ad_creative_link_titles),
+        body: first(ad.ad_creative_bodies),
+        // A data vem às vezes só com o dia (que não pode passar pelo fuso), às vezes com hora.
+        started: /^\d{4}-\d\d-\d\d$/.test(ad.ad_delivery_start_time ?? "")
+          ? ad.ad_delivery_start_time
+          : localDate(Date.parse(ad.ad_delivery_start_time) || now),
+        link: `https://www.facebook.com/ads/library/?id=${String(ad.id).replace(/\D/g, "")}`,
+      }));
+    },
+
     async ga4(from, to) {
       const report = await ga4Report(from, to, ["sessionDefaultChannelGroup", "sessionSource", "sessionMedium", "sessionCampaignId"], [
         "sessions",
@@ -631,6 +691,13 @@ export function getReport(db, range, now = Date.now()) {
     };
   };
 
+  /** Anúncios dos concorrentes, dos que estão no ar há mais tempo para os mais novos. */
+  const rivals = () => {
+    const s = db.prepare("SELECT through FROM pittol_sync WHERE source = 'rivals'").get();
+    if (!s?.through) return null;
+    return { checked: s.through, ads: db.prepare("SELECT ad_id id, page, title, body, started, link FROM pittol_rival_ads ORDER BY started, ad_id").all() };
+  };
+
   /** Quem trouxe o cliente (primeira visita) e quem fechou a venda (visita da compra), por canal e por campanha. */
   const paths = () => {
     if (!covers("paths", current)) return null;
@@ -676,6 +743,7 @@ export function getReport(db, range, now = Date.now()) {
     previous,
     creatives: creatives(),
     paths: paths(),
+    rivals: rivals(),
     totals: totals(current),
     before: totals(previous),
     lastYear: { ...lastYear, revenue: totals(lastYear).vtex?.revenue ?? null },
@@ -719,6 +787,13 @@ export function createPittol({ db, env = process.env, collectors = createCollect
     const yesterday = addDays(localDate(clock()), -1);
     mark(source, { last_try: clock() });
     try {
+      if (source === "rivals") {
+        // Não é uma série por dia: é a lista do momento, trocada inteira.
+        saveRivalAds(db, await collectors.rivals(clock()));
+        mark(source, { since: yesterday, through: yesterday, last_ok: clock(), error: null });
+        log.log("Pittol: anúncios dos concorrentes atualizados.");
+        return;
+      }
       if (source === "creatives") saveActiveAds(db, await collectors.activeAds(clock()));
       const through = state(source).through;
       let from = through ? addDays(through < yesterday ? through : yesterday, 1 - RESYNC_DAYS) : addDays(yesterday, 1 - (SHORT_BACKFILL.has(source) ? SHORT_BACKFILL_DAYS : BACKFILL_DAYS));

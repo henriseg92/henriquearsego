@@ -1,7 +1,7 @@
 import { requester } from "@/lib/painel-api";
 
 export type Range = "1" | "7" | "14" | "30" | "month" | "90";
-export type SourceId = "vtex" | "google" | "meta" | "creatives" | "ga4" | "paths";
+export type SourceId = "vtex" | "google" | "meta" | "creatives" | "ga4" | "paths" | "rivals";
 export type Channel = "google" | "meta";
 
 type Period = { from: string; to: string };
@@ -75,6 +75,8 @@ export type Report = {
     /** [posição em origins de quem trouxe, de quem fechou, compras]. */
     flows: [number, number, number][];
   } | null;
+  /** Anúncios ativos dos concorrentes na última coleta; nulo enquanto ela não deu certo nenhuma vez. */
+  rivals: { checked: string; ads: { id: string; page: string; title: string; body: string; started: string; link: string }[] } | null;
   traffic: { name: string; sessions: number; purchases: number; revenue: number }[];
   payments: { name: string; orders: number; revenue: number }[];
   syncing: boolean;
