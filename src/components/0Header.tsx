@@ -10,16 +10,9 @@ interface HeaderProps {
 }
 
 const Header = ({ showBlogLink = false }: HeaderProps) => {
-  const [isScrolled, setIsScrolled] = useState(false);
   const [heroCtaPassed, setHeroCtaPassed] = useState(false);
   const whatsappLink =
     "https://wa.me/5551996719696?text=Olá! Gostaria de falar sobre marketing digital para minha empresa.";
-
-  useEffect(() => {
-    const handleScroll = () => setIsScrolled(window.scrollY > 20);
-    window.addEventListener("scroll", handleScroll);
-    return () => window.removeEventListener("scroll", handleScroll);
-  }, []);
 
   useEffect(() => {
     const heroCta = document.getElementById("hero-cta");
@@ -46,11 +39,9 @@ const Header = ({ showBlogLink = false }: HeaderProps) => {
       initial={{ y: -100 }}
       animate={{ y: 0 }}
       transition={{ duration: 0.5 }}
-      className={`static sm:fixed sm:top-0 sm:left-0 sm:right-0 z-50 transition-all duration-300 ${
-        isScrolled
-          ? "bg-background/80 backdrop-blur-xl border-b border-white/5"
-          : "bg-transparent"
-      }`}
+      // Rola junto com a página. No desktop fica sobreposto ao topo (absolute)
+      // para não mudar o espaçamento que as páginas já reservam para ele.
+      className="static sm:absolute sm:top-0 sm:left-0 sm:right-0 z-50 bg-transparent"
     >
       <div className="container">
         <div className="flex items-center justify-between h-16 lg:h-20">
