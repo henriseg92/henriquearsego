@@ -20,7 +20,7 @@ const RANGES: { value: Range; label: string }[] = [
   { value: "month", label: "Mês" },
   { value: "90", label: "90 dias" },
 ];
-const SOURCE_NAMES: Record<SourceId, string> = { vtex: "VTEX", google: "Google Ads", meta: "Meta Ads", creatives: "Criativos do Meta", ga4: "Analytics", paths: "Caminho das compras", rivals: "Concorrentes no Meta" };
+const SOURCE_NAMES: Record<SourceId, string> = { vtex: "VTEX", google: "Google Ads", meta: "Meta Ads", creatives: "Criativos do Meta", ga4: "Analytics", paths: "Caminho das compras" };
 const CHANNELS: Channel[] = ["google", "meta"];
 const FEW_CAMPAIGNS = 10;
 const FEW_CREATIVES = 6;
@@ -513,8 +513,6 @@ const Orders = ({ vtex, payments }: { vtex: NonNullable<Totals["vtex"]>; payment
 /** Avisa só sobre o que muda a leitura dos números. */
 const Problems = ({ sources, current, syncing }: { sources: Source[]; current: Report["current"]; syncing: boolean }) => {
   const problems = sources.flatMap((s) => {
-    // Os concorrentes têm o próprio aviso, dentro do bloco.
-    if (s.id === "rivals") return [];
     const name = SOURCE_NAMES[s.id];
     // Criativos e caminho usam o mesmo acesso do Meta Ads e do Analytics: um aviso basta.
     if (!s.configured) return s.id === "creatives" || s.id === "paths" ? [] : [`Falta conectar: ${name}.`];
@@ -540,7 +538,6 @@ const Content = ({ report, arranging, onDone }: { report: Report; arranging: boo
   const { totals, series } = report;
   const channels = CHANNELS.filter((c) => totals[c]);
   const has = (key: keyof Day) => series.some((d) => d[key] !== null);
-  const rivals = report.sources.find((s) => s.id === "rivals");
   // Ordem padrão. Um bloco sem dados some, mas guarda o lugar na ordem da pessoa.
   const all: (Block & { node: ReactNode | false })[] = [
     { id: "receita", title: "Receita na loja", node: <Revenue report={report} /> },
@@ -584,7 +581,7 @@ const Content = ({ report, arranging, onDone }: { report: Report; arranging: boo
       node: totals.google && <GoogleRanking campaigns={report.campaigns} range={`Período escolhido (${period(report.current)})`} />,
     },
     { id: "criativos", title: "Criativos do Meta", node: report.creatives && <Creatives {...report.creatives} /> },
-    { id: "concorrentes", title: "Anúncios dos concorrentes no Meta", node: rivals?.configured && <RivalsPanel rivals={report.rivals} source={rivals} /> },
+    { id: "concorrentes", title: "Anúncios dos concorrentes no Meta", node: report.rivals && <RivalsPanel rivals={report.rivals} /> },
     { id: "pedidos", title: "Pedidos e formas de pagamento", node: totals.vtex && <Orders vtex={totals.vtex} payments={report.payments} /> },
     { id: "campanhas", title: "Campanhas", node: report.campaigns.length > 0 && <Campaigns campaigns={report.campaigns} /> },
     {

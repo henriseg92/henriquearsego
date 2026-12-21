@@ -1,6 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { getSecret, getStats, record } from "./db.mjs";
-import { RANGES as PITTOL_RANGES } from "./pittol.mjs";
+import { parseRivalAds, RANGES as PITTOL_RANGES } from "./pittol.mjs";
 
 const SESSION_MS = 14 * 86_400_000;
 const MAX_BODY = 16_384;
@@ -57,12 +57,12 @@ function rateLimiter(limit, windowMs) {
 const clientIp = (req) =>
   String(req.headers["x-forwarded-for"] ?? "").split(",").pop().trim() || req.socket.remoteAddress || "";
 
-async function readJson(req) {
+async function readJson(req, max = MAX_BODY) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) return null;
+    if (size > max) return null;
     chunks.push(chunk);
   }
   try {
@@ -167,6 +167,13 @@ export function createApi({ db, password, pittol, pittolPassword }) {
         if (!client.isLoggedIn(req)) return send(res, 401, { error: "Entre para ver o painel." });
         const range = url.searchParams.get("range");
         return send(res, 200, pittol.report(PITTOL_RANGES.has(range) ? range : "7"));
+      }
+
+      case "POST /api/pittol/rivals": {
+        if (!client.isLoggedIn(req)) return send(res, 401, { error: "Entre para ver o painel." });
+        const ads = parseRivalAds(await readJson(req, 1_048_576));
+        if (!ads) return send(res, 400, { error: "Lista de anúncios inválida." });
+        return send(res, 200, { saved: pittol.saveRivals(ads) });
       }
 
       case "POST /api/pittol/refresh": {

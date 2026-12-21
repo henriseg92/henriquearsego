@@ -20,7 +20,7 @@ const CREATIVES_DAYS = 7; // As duas listas de criativos usam sempre os últimos
 const NO_SALES_MIN_COST = 5;
 const TOP_ROAS_MIN_SALES = 3; // Com uma venda e centavos de gasto, o ROAS passa de 1.000x e não diz nada.
 
-export const SOURCES = ["vtex", "google", "meta", "creatives", "ga4", "paths", "rivals"];
+export const SOURCES = ["vtex", "google", "meta", "creatives", "ga4", "paths"];
 export const RANGES = new Set(["1", "7", "14", "30", "month", "90"]);
 
 const REQUIRED = {
@@ -36,10 +36,8 @@ const REQUIRED = {
   creatives: ["PITTOL_META_ACCOUNT_ID", "PITTOL_META_TOKEN"],
   ga4: ["PITTOL_GA4_PROPERTY_ID", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"],
   paths: ["PITTOL_GA4_PROPERTY_ID", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"],
-  // IDs das páginas, separados por vírgula. Ficam fora do código, que é público.
-  rivals: ["PITTOL_COMPETITORS", "PITTOL_META_TOKEN"],
 };
-const MAX_RIVAL_ADS = 300;
+const MAX_RIVAL_ADS = 500;
 
 // O que não está em nenhuma das listas é pedido aprovado (pagamento confirmado em diante).
 const CANCELED = new Set(["canceled", "cancel", "canceling", "cancellation-requested", "request-cancel"]);
@@ -259,13 +257,34 @@ export function saveActiveAds(db, ads) {
   }
 }
 
-/** Troca os anúncios dos concorrentes pelos recém-coletados. */
-export function saveRivalAds(db, ads) {
+/**
+ * Anúncios dos concorrentes enviados pelo Claude, que os busca na Biblioteca de Anúncios:
+ * a API do Meta não libera anúncios comerciais do Brasil para o servidor. Nulo se algo não confere.
+ */
+export function parseRivalAds(body) {
+  const list = body?.ads;
+  if (!Array.isArray(list) || list.length > MAX_RIVAL_ADS) return null;
+  const text = (value, max) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "");
+  const ads = [];
+  for (const ad of list) {
+    const id = String(ad?.id ?? "");
+    if (!/^\d{5,25}$/.test(id) || !/^\d{4}-\d\d-\d\d$/.test(ad.started ?? "")) return null;
+    ads.push({ id, page: text(ad.page, 200), title: text(ad.title, 500), body: text(ad.body, 2000), started: ad.started, link: `https://www.facebook.com/ads/library/?id=${id}` });
+  }
+  return ads;
+}
+
+/** Troca os anúncios dos concorrentes pela lista nova e guarda o dia da busca. */
+export function saveRivalAds(db, ads, checked) {
   db.exec("BEGIN");
   try {
     db.exec("DELETE FROM pittol_rival_ads");
     const statement = db.prepare("INSERT OR REPLACE INTO pittol_rival_ads VALUES (?, ?, ?, ?, ?, ?)");
     for (const ad of ads) statement.run(ad.id, ad.page, ad.title, ad.body, ad.started, ad.link);
+    db.prepare(`
+      INSERT INTO pittol_sync (source, since, through, last_ok, error) VALUES ('rivals', ?, ?, ?, NULL)
+      ON CONFLICT (source) DO UPDATE SET since = excluded.since, through = excluded.through, last_ok = excluded.last_ok, error = NULL
+    `).run(checked, checked, Date.now());
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -508,40 +527,6 @@ export function createCollectors(rawEnv, { fetcher = fetch, retryDelay = 1000 } 
           image: https(ad.creative?.thumbnail_url) || https(ad.creative?.image_url),
           link: https(ad.preview_shareable_link),
         }));
-    },
-
-    /** Biblioteca de Anúncios. Fora da Europa, o Meta pode não liberar anúncios comerciais pela API. */
-    async rivals(now = Date.now()) {
-      const pages = env.PITTOL_COMPETITORS.split(",").map((id) => id.replace(/\D/g, "")).filter(Boolean);
-      let url =
-        `${META_API}/ads_archive?` +
-        new URLSearchParams({
-          search_page_ids: JSON.stringify(pages),
-          ad_reached_countries: JSON.stringify(["BR"]),
-          ad_active_status: "ACTIVE",
-          ad_type: "ALL",
-          fields: "id,page_name,ad_delivery_start_time,ad_creative_link_titles,ad_creative_bodies,ad_snapshot_url",
-          limit: "100",
-        });
-      const ads = [];
-      while (url && ads.length < MAX_RIVAL_ADS) {
-        const body = await call(url, { headers: { authorization: `Bearer ${env.PITTOL_META_TOKEN}` } });
-        if (!Array.isArray(body.data)) throw new Error("O Meta respondeu em um formato inesperado.");
-        ads.push(...body.data);
-        url = body.paging?.next ?? "";
-      }
-      const first = (list) => (Array.isArray(list) ? list.find((text) => text?.trim()) ?? "" : "").trim();
-      return ads.map((ad) => ({
-        id: String(ad.id),
-        page: ad.page_name ?? "",
-        title: first(ad.ad_creative_link_titles),
-        body: first(ad.ad_creative_bodies),
-        // A data vem às vezes só com o dia (que não pode passar pelo fuso), às vezes com hora.
-        started: /^\d{4}-\d\d-\d\d$/.test(ad.ad_delivery_start_time ?? "")
-          ? ad.ad_delivery_start_time
-          : localDate(Date.parse(ad.ad_delivery_start_time) || now),
-        link: `https://www.facebook.com/ads/library/?id=${String(ad.id).replace(/\D/g, "")}`,
-      }));
     },
 
     async ga4(from, to) {
@@ -787,13 +772,6 @@ export function createPittol({ db, env = process.env, collectors = createCollect
     const yesterday = addDays(localDate(clock()), -1);
     mark(source, { last_try: clock() });
     try {
-      if (source === "rivals") {
-        // Não é uma série por dia: é a lista do momento, trocada inteira.
-        saveRivalAds(db, await collectors.rivals(clock()));
-        mark(source, { since: yesterday, through: yesterday, last_ok: clock(), error: null });
-        log.log("Pittol: anúncios dos concorrentes atualizados.");
-        return;
-      }
       if (source === "creatives") saveActiveAds(db, await collectors.activeAds(clock()));
       const through = state(source).through;
       let from = through ? addDays(through < yesterday ? through : yesterday, 1 - RESYNC_DAYS) : addDays(yesterday, 1 - (SHORT_BACKFILL.has(source) ? SHORT_BACKFILL_DAYS : BACKFILL_DAYS));
@@ -853,6 +831,11 @@ export function createPittol({ db, env = process.env, collectors = createCollect
     },
     sync: () => sync(SOURCES),
     isSyncing: () => running !== null,
+    /** Lista de anúncios dos concorrentes enviada pelo Claude. */
+    saveRivals(ads) {
+      saveRivalAds(db, ads, localDate(clock()));
+      return ads.length;
+    },
     lastTry: () => Math.max(0, ...SOURCES.map((source) => state(source)?.last_try ?? 0)),
     report: (range) => ({
       ...getReport(db, range, clock()),

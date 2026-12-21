@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Empty, Panel } from "@/components/painel";
 import { Button } from "@/components/ui/button";
-import type { Report, Source } from "./api";
+import type { Report } from "./api";
 import { day, integer } from "./format";
 
 type Rivals = NonNullable<Report["rivals"]>;
@@ -12,8 +12,8 @@ const LONG_RUNNING = 14;
 const NEW = 7;
 const DAY = 86_400_000;
 
-/** Dias no ar contando o dia da coleta, que é o de hoje. */
-const daysRunning = (ad: Ad, checked: string) => Math.round((Date.parse(checked) - Date.parse(ad.started)) / DAY) + 2;
+/** Dias no ar até o dia da busca, contando os dois. */
+const daysRunning = (ad: Ad, checked: string) => Math.round((Date.parse(checked) - Date.parse(ad.started)) / DAY) + 1;
 const plural = (n: number, one: string, many: string) => `${integer(n)} ${n === 1 ? one : many}`;
 
 const RivalCard = ({ ad, days }: { ad: Ad; days: number }) => (
@@ -36,24 +36,18 @@ const RivalCard = ({ ad, days }: { ad: Ad; days: number }) => (
   </li>
 );
 
-const RivalsPanel = ({ rivals, source }: { rivals: Rivals | null; source: Source }) => {
+const RivalsPanel = ({ rivals }: { rivals: Rivals }) => {
   const [showAll, setShowAll] = useState(false);
-  const ads = rivals?.ads ?? [];
+  const { ads, checked } = rivals;
   const pages = [...new Set(ads.map((a) => a.page))];
-  const days = (ad: Ad) => daysRunning(ad, rivals!.checked);
+  const days = (ad: Ad) => daysRunning(ad, checked);
   const long = ads.filter((a) => days(a) > LONG_RUNNING).length;
   const fresh = ads.filter((a) => days(a) <= NEW).length;
   return (
     <Panel
       title="Anúncios dos concorrentes no Meta"
-      hint="Ativos na Biblioteca de Anúncios do Meta, do que está há mais tempo no ar para o mais novo. O Meta não mostra gasto nem vendas de outras empresas; anúncio que roda há semanas costuma estar dando resultado."
+      hint={`Ativos na Biblioteca de Anúncios do Meta em ${day(checked)}, do que está há mais tempo no ar para o mais novo. A lista é atualizada quando alguém pede ao Claude. O Meta não mostra gasto nem vendas de outras empresas; anúncio que roda há semanas costuma estar dando resultado.`}
     >
-      {source.error && (
-        <p role="status" className="mb-3 text-sm text-amber-400">
-          {ads.length ? `Lista de ${day(rivals!.checked)}. A atualização falhou: ` : "O Meta não entregou os anúncios: "}
-          {source.error}
-        </p>
-      )}
       {ads.length ? (
         <>
           <p className="mb-3 text-sm text-muted-foreground">
@@ -72,7 +66,7 @@ const RivalsPanel = ({ rivals, source }: { rivals: Rivals | null; source: Source
           )}
         </>
       ) : (
-        !source.error && <Empty>{rivals ? "Nenhum anúncio ativo dos concorrentes." : "Buscando os anúncios dos concorrentes."}</Empty>
+        <Empty>Nenhum anúncio ativo dos concorrentes nessa busca.</Empty>
       )}
     </Panel>
   );
