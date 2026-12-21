@@ -21,7 +21,7 @@ const NO_SALES_MIN_COST = 5;
 const TOP_ROAS_MIN_SALES = 3; // Com uma venda e centavos de gasto, o ROAS passa de 1.000x e não diz nada.
 
 export const SOURCES = ["vtex", "google", "meta", "creatives", "ga4", "paths"];
-export const RANGES = new Set(["1", "7", "30", "month", "90"]);
+export const RANGES = new Set(["1", "7", "14", "30", "month", "90"]);
 
 const REQUIRED = {
   vtex: ["PITTOL_VTEX_ACCOUNT", "PITTOL_VTEX_APP_KEY", "PITTOL_VTEX_APP_TOKEN"],

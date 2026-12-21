@@ -12,6 +12,7 @@ import Journey from "./Journey";
 const RANGES: { value: Range; label: string }[] = [
   { value: "1", label: "Ontem" },
   { value: "7", label: "7 dias" },
+  { value: "14", label: "14 dias" },
   { value: "30", label: "30 dias" },
   { value: "month", label: "Mês" },
   { value: "90", label: "90 dias" },
@@ -308,6 +309,71 @@ const Campaigns = ({ campaigns }: { campaigns: Report["campaigns"] }) => {
   );
 };
 
+// Abaixo disso, um ROAS alto ou baixo é sorte: R$ 3 gastos e uma venda de R$ 60 dariam 20x.
+const GOOGLE_MIN_COST = 50;
+const GOOGLE_TOP = 10;
+type Campaign = Report["campaigns"][number];
+
+const GoogleColumn = ({ title, hint, empty, rows, highlight }: {
+  title: string;
+  hint: string;
+  empty: string;
+  rows: Campaign[];
+  highlight: (c: Campaign) => string;
+}) => (
+  <Panel title={rows.length ? `${title} (${rows.length})` : title} hint={hint}>
+    {rows.length ? (
+      <ol className="divide-y divide-border/70">
+        {rows.map((c, i) => (
+          <li key={c.id} className="flex gap-3 py-2.5 text-sm first:pt-0 last:pb-0">
+            <span className="w-5 shrink-0 text-right tabular-nums text-muted-foreground">{i + 1}</span>
+            <div className="min-w-0 flex-1">
+              <p className="break-words">{c.name}</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {cents(c.cost)} · {integer(c.conversions)} {Math.round(c.conversions) === 1 ? "compra" : "compras"} · {cents(c.value)}
+              </p>
+            </div>
+            <span className="shrink-0 font-semibold tabular-nums">{highlight(c)}</span>
+          </li>
+        ))}
+      </ol>
+    ) : (
+      <Empty>{empty}</Empty>
+    )}
+  </Panel>
+);
+
+/** Três listas sem repetição: quem vendeu até 1 vai para a terceira, e as outras duas comparam só quem vendeu mais. */
+const GoogleRanking = ({ campaigns, range }: { campaigns: Campaign[]; range: string }) => {
+  const google = campaigns.filter((c) => c.channel === "google" && c.cost >= GOOGLE_MIN_COST);
+  const selling = google.filter((c) => c.conversions > 1).sort((a, b) => b.value / b.cost - a.value / a.cost);
+  const low = google.filter((c) => c.conversions <= 1).sort((a, b) => b.cost - a.cost).slice(0, GOOGLE_TOP);
+  const best = selling.slice(0, GOOGLE_TOP);
+  // Uma campanha não aparece nas duas pontas quando há poucas.
+  const worst = [...selling].reverse().filter((c) => !best.includes(c)).slice(0, GOOGLE_TOP);
+  const rule = `${range}, campanhas com mais de ${money(GOOGLE_MIN_COST)} de investimento. Compras e receita atribuídas pelo próprio Google Ads.`;
+  const roasOf = (c: Campaign) => roas(ratio(c.value, c.cost));
+  return (
+    <section aria-labelledby="google-ranking" className="space-y-3">
+      <h2 id="google-ranking" className="flex items-center gap-2 font-semibold">
+        <span aria-hidden className="h-2.5 w-2.5 rounded-sm" style={{ background: CHANNEL_COLORS.google }} />
+        Google Ads: campanhas em destaque
+      </h2>
+      <div className="grid items-start gap-4 lg:grid-cols-3">
+        <GoogleColumn title="Pior ROAS" hint={`${rule} Só as que tiveram mais de 1 compra, do menor ROAS para o maior.`} empty="Nenhuma campanha com mais de 1 compra fora das de maior ROAS." rows={worst} highlight={roasOf} />
+        <GoogleColumn title="Melhor ROAS" hint={`${rule} Só as que tiveram mais de 1 compra, do maior ROAS para o menor.`} empty="Nenhuma campanha teve mais de 1 compra neste período." rows={best} highlight={roasOf} />
+        <GoogleColumn
+          title="Sem venda ou com venda baixa"
+          hint={`${rule} Nenhuma ou 1 compra, do maior investimento para o menor.`}
+          empty="Todas as campanhas com investimento relevante tiveram mais de 1 compra."
+          rows={low}
+          highlight={(c) => (c.conversions < 0.5 ? "0 compras" : roasOf(c))}
+        />
+      </div>
+    </section>
+  );
+};
+
 /** A imagem vem do Meta e o endereço dela vence: sem imagem, o resto do cartão continua útil. */
 const CreativeImage = ({ src }: { src: string }) => {
   const [failed, setFailed] = useState(false);
@@ -502,6 +568,7 @@ const Content = ({ report }: { report: Report }) => {
         </Panel>
       )}
 
+      {totals.google && <GoogleRanking campaigns={report.campaigns} range={`Período escolhido (${period(report.current)})`} />}
       {report.creatives && <Creatives {...report.creatives} />}
       {totals.vtex && <Orders vtex={totals.vtex} payments={report.payments} />}
       {report.campaigns.length > 0 && <Campaigns campaigns={report.campaigns} />}

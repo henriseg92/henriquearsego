@@ -1,6 +1,6 @@
 import { requester } from "@/lib/painel-api";
 
-export type Range = "1" | "7" | "30" | "month" | "90";
+export type Range = "1" | "7" | "14" | "30" | "month" | "90";
 export type SourceId = "vtex" | "google" | "meta" | "creatives" | "ga4" | "paths";
 export type Channel = "google" | "meta";
 

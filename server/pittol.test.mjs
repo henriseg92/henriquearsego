@@ -29,6 +29,7 @@ function fakeApis(answer) {
 test("períodos terminam ontem e o mês compara os mesmos dias", () => {
   assert.deepEqual(periodFor("1", NOW), { current: { from: "2026-12-16", to: "2026-12-16" }, previous: { from: "2026-12-15", to: "2026-12-15" } });
   assert.deepEqual(periodFor("7", NOW), { current: { from: "2026-12-10", to: "2026-12-16" }, previous: { from: "2026-12-03", to: "2026-12-09" } });
+  assert.deepEqual(periodFor("14", NOW), { current: { from: "2026-12-03", to: "2026-12-16" }, previous: { from: "2026-11-19", to: "2026-12-02" } });
   assert.deepEqual(periodFor("month", NOW), { current: { from: "2026-12-01", to: "2026-12-16" }, previous: { from: "2026-11-01", to: "2026-11-16" } });
   // Ontem foi 30/03: fevereiro termina antes.
   assert.deepEqual(periodFor("month", Date.UTC(2027, 2, 31, 15)).previous, { from: "2027-02-01", to: "2027-02-28" });
