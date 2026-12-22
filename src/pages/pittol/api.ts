@@ -85,13 +85,32 @@ export type Report = {
     flows: [number, number, number][];
   } | null;
   /** Anúncios ativos dos concorrentes na última busca do Claude; nulo enquanto não houver nenhuma. */
-  rivals: { checked: string; ads: { id: string; page: string; title: string; body: string; started: string; link: string }[] } | null;
+  rivals: { checked: string; ads: RivalAd[] } | null;
   /** Último saldo lido de cada conta e o gasto médio por dia nos últimos 7 dias (nulo se faltam dias). */
   balances: Balance[];
   traffic: { name: string; sessions: number; purchases: number; revenue: number }[];
   payments: { name: string; orders: number; revenue: number }[];
   syncing: boolean;
   sources: Source[];
+};
+
+/** A classificação falta nas listas antigas e quando a biblioteca não mostra o dado. */
+export type RivalAd = {
+  id: string;
+  page: string;
+  title: string;
+  body: string;
+  started: string;
+  link: string;
+  offer?: string;
+  category?: string;
+  format?: string;
+  hook?: string;
+  destination?: string;
+  /** Dia em que saiu do ar, se já saiu. */
+  ended?: string;
+  /** O que a Pittol pode aproveitar. */
+  idea?: string;
 };
 
 const request = requester("/api/pittol");

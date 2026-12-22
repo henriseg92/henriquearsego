@@ -345,8 +345,12 @@ test("concorrentes: confere a lista enviada e troca a anterior inteira", () => {
   // Número curto demais não é um anúncio.
   assert.equal(parseRivalAds({ ads: [ad] }), null);
   assert.deepEqual(parseRivalAds({ ads: [{ ...ad, id: "12345" }] }), [
-    { id: "12345", page: "Loja A", title: "Tênis novo", body: "", started: "2026-11-20", link: "https://www.facebook.com/ads/library/?id=12345" },
+    { id: "12345", page: "Loja A", title: "Tênis novo", body: "", started: "2026-11-20", link: "https://www.facebook.com/ads/library/?id=12345", details: {} },
   ]);
+  const tags = { offer: "desconto", category: "tênis", format: "vídeo", hook: "preço", destination: "loja online", ended: "2026-12-17", idea: "Testar cupom" };
+  assert.deepEqual(parseRivalAds({ ads: [{ ...ad, id: "12345", ...tags }] })[0].details, tags);
+  assert.equal(parseRivalAds({ ads: [{ ...ad, id: "12345", offer: "brinde" }] }), null);
+  assert.equal(parseRivalAds({ ads: [{ ...ad, id: "12345", ended: "hoje" }] }), null);
   for (const bad of [null, {}, { ads: "x" }, { ads: [{ ...ad, id: "12345", started: "ontem" }] }, { ads: [{ ...ad, id: "abc12345" }] }]) {
     assert.equal(parseRivalAds(bad), null);
   }
@@ -359,6 +363,21 @@ test("concorrentes: confere a lista enviada e troca a anterior inteira", () => {
   const { checked, ads } = service.report("7").rivals;
   assert.equal(checked, "2026-12-17");
   assert.deepEqual(ads.map((a) => a.id), ["67890"]);
+  // A ordem enviada vale mais que a data, e a classificação volta junto.
+  service.saveRivals(parseRivalAds({ ads: [{ ...ad, id: "67890", started: "2026-12-10", ...tags }, { ...ad, id: "12345" }] }));
+  const sent = service.report("7").rivals.ads;
+  assert.deepEqual(sent.map((a) => [a.id, a.offer]), [["67890", "desconto"], ["12345", undefined]]);
+});
+
+test("concorrentes: tabela antiga ganha as colunas novas sem perder a lista", () => {
+  const db = openDb(":memory:");
+  db.exec(`
+    CREATE TABLE pittol_rival_ads (ad_id TEXT PRIMARY KEY, page TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, started TEXT NOT NULL, link TEXT NOT NULL) WITHOUT ROWID;
+    INSERT INTO pittol_rival_ads VALUES ('12345', 'Loja A', 'Tênis', '', '2026-11-20', 'x');
+  `);
+  initPittol(db);
+  initPittol(db); // Reiniciar não tenta criar de novo.
+  assert.deepEqual({ ...db.prepare("SELECT ad_id, position, details FROM pittol_rival_ads").get() }, { ad_id: "12345", position: 0, details: "{}" });
 });
 
 test("banco antigo: descarta só o tráfego e busca os 180 dias de novo", async () => {

@@ -40,6 +40,14 @@ const REQUIRED = {
   paths: ["PITTOL_GA4_PROPERTY_ID", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"],
 };
 const MAX_RIVAL_ADS = 500;
+/** Classificação dos anúncios dos concorrentes: só estas opções são aceitas. */
+const RIVAL_TAGS = {
+  offer: ["desconto", "parcelamento", "frete grátis", "leve mais", "outra", "sem oferta"],
+  category: ["tênis", "sandálias", "infantil", "bolsas e outros", "várias"],
+  format: ["imagem", "vídeo", "carrossel"],
+  hook: ["preço", "conforto", "moda", "presente/data comercial", "outro"],
+  destination: ["loja online", "WhatsApp", "loja física", "outro"],
+};
 
 // O que não está em nenhuma das listas é pedido aprovado (pagamento confirmado em diante).
 const CANCELED = new Set(["canceled", "cancel", "canceling", "cancellation-requested", "request-cancel"]);
@@ -143,14 +151,16 @@ export function initPittol(db) {
       image TEXT NOT NULL,
       link TEXT NOT NULL
     ) WITHOUT ROWID;
-    -- Anúncios ativos dos concorrentes na última coleta.
+    -- Principais anúncios dos concorrentes na última busca, na ordem enviada. details guarda a classificação em JSON.
     CREATE TABLE IF NOT EXISTS pittol_rival_ads (
       ad_id TEXT PRIMARY KEY,
       page TEXT NOT NULL,
       title TEXT NOT NULL,
       body TEXT NOT NULL,
       started TEXT NOT NULL,
-      link TEXT NOT NULL
+      link TEXT NOT NULL,
+      position INTEGER NOT NULL DEFAULT 0,
+      details TEXT NOT NULL DEFAULT '{}'
     ) WITHOUT ROWID;
     -- Último saldo lido de cada conta de anúncios. amount é nulo quando a conta não tem saldo a informar.
     CREATE TABLE IF NOT EXISTS pittol_balances (
@@ -203,6 +213,10 @@ export function initPittol(db) {
       error TEXT
     ) WITHOUT ROWID;
   `);
+  // A lista de concorrentes guardada antes da classificação não tinha estas colunas.
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('pittol_rival_ads') WHERE name = 'details'").get()) {
+    db.exec("ALTER TABLE pittol_rival_ads ADD COLUMN position INTEGER NOT NULL DEFAULT 0; ALTER TABLE pittol_rival_ads ADD COLUMN details TEXT NOT NULL DEFAULT '{}';");
+  }
 }
 
 const ADS_INSERT = "INSERT INTO pittol_ads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
@@ -280,7 +294,18 @@ export function parseRivalAds(body) {
   for (const ad of list) {
     const id = String(ad?.id ?? "");
     if (!/^\d{5,25}$/.test(id) || !/^\d{4}-\d\d-\d\d$/.test(ad.started ?? "")) return null;
-    ads.push({ id, page: text(ad.page, 200), title: text(ad.title, 500), body: text(ad.body, 2000), started: ad.started, link: `https://www.facebook.com/ads/library/?id=${id}` });
+    const details = {};
+    for (const [tag, options] of Object.entries(RIVAL_TAGS)) {
+      if (ad[tag] === undefined) continue;
+      if (!options.includes(ad[tag])) return null;
+      details[tag] = ad[tag];
+    }
+    if (ad.ended !== undefined) {
+      if (!/^\d{4}-\d\d-\d\d$/.test(ad.ended)) return null;
+      details.ended = ad.ended;
+    }
+    if (ad.idea) details.idea = text(ad.idea, 300);
+    ads.push({ id, page: text(ad.page, 200), title: text(ad.title, 500), body: text(ad.body, 2000), started: ad.started, link: `https://www.facebook.com/ads/library/?id=${id}`, details });
   }
   return ads;
 }
@@ -290,8 +315,8 @@ export function saveRivalAds(db, ads, checked) {
   db.exec("BEGIN");
   try {
     db.exec("DELETE FROM pittol_rival_ads");
-    const statement = db.prepare("INSERT OR REPLACE INTO pittol_rival_ads VALUES (?, ?, ?, ?, ?, ?)");
-    for (const ad of ads) statement.run(ad.id, ad.page, ad.title, ad.body, ad.started, ad.link);
+    const statement = db.prepare("INSERT OR REPLACE INTO pittol_rival_ads (ad_id, page, title, body, started, link, position, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+    ads.forEach((ad, i) => statement.run(ad.id, ad.page, ad.title, ad.body, ad.started, ad.link, i, JSON.stringify(ad.details)));
     db.prepare(`
       INSERT INTO pittol_sync (source, since, through, last_ok, error) VALUES ('rivals', ?, ?, ?, NULL)
       ON CONFLICT (source) DO UPDATE SET since = excluded.since, through = excluded.through, last_ok = excluded.last_ok, error = NULL
@@ -741,11 +766,12 @@ export function getReport(db, range, now = Date.now()) {
     }));
   };
 
-  /** Anúncios dos concorrentes, dos que estão no ar há mais tempo para os mais novos. */
+  /** Anúncios dos concorrentes, na ordem em que foram enviados. */
   const rivals = () => {
     const s = db.prepare("SELECT through FROM pittol_sync WHERE source = 'rivals'").get();
     if (!s?.through) return null;
-    return { checked: s.through, ads: db.prepare("SELECT ad_id id, page, title, body, started, link FROM pittol_rival_ads ORDER BY started, ad_id").all() };
+    const ads = db.prepare("SELECT ad_id id, page, title, body, started, link, details FROM pittol_rival_ads ORDER BY position, started, ad_id").all();
+    return { checked: s.through, ads: ads.map(({ details, ...ad }) => ({ ...ad, ...JSON.parse(details) })) };
   };
 
   /** Quem trouxe o cliente (primeira visita) e quem fechou a venda (visita da compra), por canal e por campanha. */

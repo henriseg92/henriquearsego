@@ -90,7 +90,7 @@ Todo dia, depois das 6h de Brasília, o servidor busca os dados até ontem na VT
 
 Os criativos do Meta vêm por anúncio, com 90 dias na primeira busca. As duas listas olham sempre os últimos 7 dias e só os ativos: os que gastaram mais de R$ 5 sem vender e os de maior ROAS com 3 compras ou mais. As imagens são carregadas do Meta, e o endereço delas é renovado a cada coleta.
 
-Os anúncios dos concorrentes chegam por `POST /api/pittol/rivals`, com o login do painel: o Claude os busca na Biblioteca de Anúncios quando alguém pede. A API do Meta não libera anúncios comerciais do Brasil para o servidor.
+Os anúncios dos concorrentes chegam por `POST /api/pittol/rivals`, com o login do painel: o Claude busca os principais de cada marca na Biblioteca de Anúncios quando alguém pede, e os envia já classificados (oferta, categoria, formato, gancho e destino). A API do Meta não libera anúncios comerciais do Brasil para o servidor.
 
 O saldo do Google Ads e do Meta Ads é lido de hora em hora com os mesmos acessos. A duração estimada é o saldo dividido pelo gasto médio dos últimos 7 dias.
 
