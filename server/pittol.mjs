@@ -12,6 +12,8 @@ const VTEX_HISTORY_DAYS = 460; // 90 dias e os mesmos dias do ano anterior, com 
 const RESYNC_DAYS = 14; // Pedidos são cancelados e conversões são atribuídas dias depois.
 const CHUNK_DAYS = 30;
 const RETRY_MS = 3_600_000;
+const BALANCE_MS = 3_600_000; // O saldo muda ao longo do dia: é conferido de hora em hora.
+const BALANCE_PACE_DAYS = 7; // A duração usa o gasto médio dos últimos 7 dias completos.
 
 const GOOGLE_ADS_API = "https://googleads.googleapis.com/v26";
 const META_API = "https://graph.facebook.com/v27.0";
@@ -149,6 +151,15 @@ export function initPittol(db) {
       body TEXT NOT NULL,
       started TEXT NOT NULL,
       link TEXT NOT NULL
+    ) WITHOUT ROWID;
+    -- Último saldo lido de cada conta de anúncios. amount é nulo quando a conta não tem saldo a informar.
+    CREATE TABLE IF NOT EXISTS pittol_balances (
+      channel TEXT PRIMARY KEY,
+      kind TEXT,
+      amount REAL,
+      checked INTEGER,
+      last_try INTEGER,
+      error TEXT
     ) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS pittol_traffic (
       date TEXT NOT NULL,
@@ -294,6 +305,14 @@ export function saveRivalAds(db, ads, checked) {
 
 /* ---------- Coleta ---------- */
 
+/** Valor em reais de um texto do Meta: "Saldo disponível (R$1.234,56 BRL)" ou "Available balance (R$1,234.56 BRL)". */
+export function parseMoney(text) {
+  const [found] = String(text ?? "").match(/-?\d[\d.,]*/) ?? [];
+  if (!found) return null;
+  const [, whole, decimals = ""] = found.match(/^(.*?)(?:[.,](\d{1,2}))?$/);
+  return Number(`${whole.replace(/[.,]/g, "")}.${decimals || "0"}`);
+}
+
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const num = (value) => Number(value) || 0;
 
@@ -380,6 +399,12 @@ export function createCollectors(rawEnv, { fetcher = fetch, retryDelay = 1000 } 
       body: JSON.stringify(body),
     });
 
+  const googleSearch = (query) =>
+    googlePost(`${GOOGLE_ADS_API}/customers/${digits("PITTOL_GOOGLE_ADS_CUSTOMER_ID")}/googleAds:searchStream`, { query }, {
+      "developer-token": env.GOOGLE_ADS_DEVELOPER_TOKEN,
+      ...(env.GOOGLE_ADS_LOGIN_CUSTOMER_ID && { "login-customer-id": digits("GOOGLE_ADS_LOGIN_CUSTOMER_ID") }),
+    });
+
   /** Todas as páginas de uma consulta à conta de anúncios do Meta. */
   async function metaList(edge, params) {
     const rows = [];
@@ -418,7 +443,45 @@ export function createCollectors(rawEnv, { fetcher = fetch, retryDelay = 1000 } 
   const metaPurchases = (list) => num(list?.find((a) => a.action_type === "omni_purchase")?.value);
   const https = (url) => (/^https:\/\//.test(url ?? "") ? url : "");
 
+  /**
+   * Saldo de cada conta agora. kind: "balance" é dinheiro pré-pago; "limit" é o que falta para o limite de gastos da conta;
+   * "none" é conta cobrada depois do gasto, sem saldo nem limite.
+   */
+  const balances = {
+    async google(now) {
+      const batches = await googleSearch(`
+        SELECT account_budget.adjusted_spending_limit_micros, account_budget.adjusted_spending_limit_type, account_budget.amount_served_micros,
+          account_budget.approved_start_date_time, account_budget.approved_end_date_time
+        FROM account_budget WHERE account_budget.status = 'APPROVED'`);
+      const time = new Date(now + TZ_OFFSET).toISOString().slice(0, 19).replace("T", " ");
+      const budget = batches
+        .flatMap((batch) => batch.results ?? [])
+        .map((r) => r.accountBudget)
+        .find((b) => (b.approvedStartDateTime ?? "") <= time && (!b.approvedEndDateTime || b.approvedEndDateTime > time));
+      if (!budget || budget.adjustedSpendingLimitType === "INFINITE" || budget.adjustedSpendingLimitMicros === undefined) return { kind: "none", amount: null };
+      return { kind: "balance", amount: (num(budget.adjustedSpendingLimitMicros) - num(budget.amountServedMicros)) / 1e6 };
+    },
+    async meta() {
+      const fields = "is_prepay_account,funding_source_details,spend_cap,amount_spent";
+      const account = await call(`${META_API}/act_${digits("PITTOL_META_ACCOUNT_ID")}?${new URLSearchParams({ fields })}`, {
+        headers: { authorization: `Bearer ${env.PITTOL_META_TOKEN}` },
+      });
+      const details = account.funding_source_details;
+      // O texto só é o saldo em conta pré-paga; no cartão ele traz os últimos números do cartão.
+      if (account.is_prepay_account || details?.type === 20) {
+        const amount = parseMoney(details?.display_string);
+        if (amount === null) throw new Error("O Meta não informou o saldo da conta pré-paga. O token pode não ter permissão para ver o pagamento.");
+        return { kind: "balance", amount };
+      }
+      // Limite e gasto vêm em centavos; limite zero é conta sem limite.
+      if (num(account.spend_cap) > 0) return { kind: "limit", amount: (num(account.spend_cap) - num(account.amount_spent)) / 100 };
+      return { kind: "none", amount: null };
+    },
+  };
+
   return {
+    balance: (channel, now = Date.now()) => balances[channel](now),
+
     async vtex(from, to) {
       const rows = new Map();
       for (const date of eachDay(from, to)) {
@@ -461,19 +524,10 @@ export function createCollectors(rawEnv, { fetcher = fetch, retryDelay = 1000 } 
     },
 
     async google(from, to) {
-      const batches = await googlePost(
-        `${GOOGLE_ADS_API}/customers/${digits("PITTOL_GOOGLE_ADS_CUSTOMER_ID")}/googleAds:searchStream`,
-        {
-          query: `
-            SELECT campaign.id, campaign.name, segments.date, metrics.cost_micros, metrics.impressions,
-              metrics.clicks, metrics.conversions, metrics.conversions_value
-            FROM campaign WHERE segments.date BETWEEN '${from}' AND '${to}'`,
-        },
-        {
-          "developer-token": env.GOOGLE_ADS_DEVELOPER_TOKEN,
-          ...(env.GOOGLE_ADS_LOGIN_CUSTOMER_ID && { "login-customer-id": digits("GOOGLE_ADS_LOGIN_CUSTOMER_ID") }),
-        },
-      );
+      const batches = await googleSearch(`
+        SELECT campaign.id, campaign.name, segments.date, metrics.cost_micros, metrics.impressions,
+          metrics.clicks, metrics.conversions, metrics.conversions_value
+        FROM campaign WHERE segments.date BETWEEN '${from}' AND '${to}'`);
       return batches.flatMap((batch) => batch.results ?? []).map(({ campaign, segments, metrics }) => ({
         date: segments.date,
         id: String(campaign.id),
@@ -676,6 +730,17 @@ export function getReport(db, range, now = Date.now()) {
     };
   };
 
+  /** Saldo das contas e gasto médio por dia, sempre dos últimos 7 dias: não muda com o período escolhido. */
+  const balances = () => {
+    const to = addDays(localDate(now), -1);
+    const pace = { from: addDays(to, 1 - BALANCE_PACE_DAYS), to };
+    const spent = new Map(all(`SELECT channel, sum(cost) cost FROM pittol_ads WHERE ${when} GROUP BY channel`, pace).map((r) => [r.channel, r.cost]));
+    return db.prepare("SELECT channel, kind, amount, checked, error FROM pittol_balances ORDER BY channel").all().map((b) => ({
+      ...b,
+      daily: covers(b.channel, pace) ? (spent.get(b.channel) ?? 0) / BALANCE_PACE_DAYS : null,
+    }));
+  };
+
   /** Anúncios dos concorrentes, dos que estão no ar há mais tempo para os mais novos. */
   const rivals = () => {
     const s = db.prepare("SELECT through FROM pittol_sync WHERE source = 'rivals'").get();
@@ -729,6 +794,7 @@ export function getReport(db, range, now = Date.now()) {
     creatives: creatives(),
     paths: paths(),
     rivals: rivals(),
+    balances: balances(),
     totals: totals(current),
     before: totals(previous),
     lastYear: { ...lastYear, revenue: totals(lastYear).vtex?.revenue ?? null },
@@ -807,6 +873,22 @@ export function createPittol({ db, env = process.env, collectors = createCollect
     return running;
   };
 
+  /** Uma falha guarda o motivo e mantém o último saldo lido, com a hora dele. */
+  async function readBalance(channel) {
+    db.prepare("INSERT INTO pittol_balances (channel, last_try) VALUES (?, ?) ON CONFLICT (channel) DO UPDATE SET last_try = excluded.last_try").run(channel, clock());
+    try {
+      const { kind, amount } = await collectors.balance(channel, clock());
+      db.prepare("UPDATE pittol_balances SET kind = ?, amount = ?, checked = ?, error = NULL WHERE channel = ?").run(kind, amount, clock(), channel);
+    } catch (error) {
+      db.prepare("UPDATE pittol_balances SET error = ? WHERE channel = ?").run(error.message, channel);
+      log.error(`Pittol: falha no saldo de ${channel}: ${error.message}`);
+    }
+  }
+  const syncBalances = (force) => {
+    const lastTry = (channel) => db.prepare("SELECT last_try FROM pittol_balances WHERE channel = ?").get(channel)?.last_try ?? 0;
+    return Promise.all(["google", "meta"].filter((c) => configured(c) && (force || clock() - lastTry(c) >= BALANCE_MS)).map(readBalance));
+  };
+
   const isDue = (source) => {
     const now = clock();
     const today = localDate(now);
@@ -823,13 +905,14 @@ export function createPittol({ db, env = process.env, collectors = createCollect
       const check = (retryNow) => {
         const due = SOURCES.filter((source) => isDue(source) && (retryNow || clock() - (state(source)?.last_try ?? 0) > RETRY_MS));
         if (due.length) sync(due);
+        syncBalances(retryNow);
       };
       check(true);
       const timer = setInterval(() => check(false), 600_000);
       timer.unref();
       return () => clearInterval(timer);
     },
-    sync: () => sync(SOURCES),
+    sync: () => Promise.all([sync(SOURCES), syncBalances(true)]),
     isSyncing: () => running !== null,
     /** Lista de anúncios dos concorrentes enviada pelo Claude. */
     saveRivals(ads) {

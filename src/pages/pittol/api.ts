@@ -50,6 +50,15 @@ export type Creative = {
 };
 /** Campanha, ou o canal inteiro quando o Analytics não informa a campanha (nome vazio). */
 export type Origin = { channel: string; name: string; newUsers: number; brought: number; closed: number; closedRevenue: number };
+/** balance: pré-pago. limit: o que falta para o limite de gastos. none: cobrada depois do gasto. Nulo: nunca lido. */
+export type Balance = {
+  channel: Channel;
+  kind: "balance" | "limit" | "none" | null;
+  amount: number | null;
+  checked: number | null;
+  error: string | null;
+  daily: number | null;
+};
 export type Source = {
   id: SourceId;
   configured: boolean;
@@ -77,6 +86,8 @@ export type Report = {
   } | null;
   /** Anúncios ativos dos concorrentes na última busca do Claude; nulo enquanto não houver nenhuma. */
   rivals: { checked: string; ads: { id: string; page: string; title: string; body: string; started: string; link: string }[] } | null;
+  /** Último saldo lido de cada conta e o gasto médio por dia nos últimos 7 dias (nulo se faltam dias). */
+  balances: Balance[];
   traffic: { name: string; sessions: number; purchases: number; revenue: number }[];
   payments: { name: string; orders: number; revenue: number }[];
   syncing: boolean;

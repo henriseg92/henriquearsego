@@ -92,6 +92,8 @@ Os criativos do Meta vêm por anúncio, com 90 dias na primeira busca. As duas l
 
 Os anúncios dos concorrentes chegam por `POST /api/pittol/rivals`, com o login do painel: o Claude os busca na Biblioteca de Anúncios quando alguém pede. A API do Meta não libera anúncios comerciais do Brasil para o servidor.
 
+O saldo do Google Ads e do Meta Ads é lido de hora em hora com os mesmos acessos. A duração estimada é o saldo dividido pelo gasto médio dos últimos 7 dias.
+
 O mapa "Quem traz e quem fecha a venda" cruza, no GA4, a origem da primeira visita do cliente com a da visita em que ele comprou, com 90 dias na primeira busca. As visitas do meio não aparecem: para isso seria preciso exportar o GA4 para o BigQuery.
 
 Em "De onde vêm as sessões", o tráfego dos anúncios do Meta aparece num canal só, porque o Analytics não reconhece as UTMs e o espalha por vários. Campanhas que não estão na conta de anúncios conectada aparecem separadas, como "Meta Ads de outra conta".

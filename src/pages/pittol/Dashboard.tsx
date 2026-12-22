@@ -10,6 +10,7 @@ import { cents, CHANNEL_COLORS, compact, day, fullDay, integer, money, OTHER_MET
 import { Arrange } from "./Arrange";
 import { useOrder, type Block } from "./order";
 import Journey from "./Journey";
+import BalancesPanel from "./Balances";
 import RivalsPanel from "./Rivals";
 
 const RANGES: { value: Range; label: string }[] = [
@@ -542,6 +543,7 @@ const Content = ({ report, arranging, onDone }: { report: Report; arranging: boo
   const all: (Block & { node: ReactNode | false })[] = [
     { id: "receita", title: "Receita na loja", node: <Revenue report={report} /> },
     { id: "indicadores", title: "Indicadores", node: <Stats totals={totals} before={report.before} /> },
+    { id: "saldo", title: "Saldo das contas de anúncios", node: report.balances.length > 0 && <BalancesPanel balances={report.balances} /> },
     { id: "caminho", title: "Quem traz e quem fecha a venda", node: report.paths && <Journey paths={report.paths} /> },
     {
       id: "investimento",

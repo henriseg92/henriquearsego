@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { createApi } from "./api.mjs";
 import { openDb } from "./db.mjs";
-import { campaignName, createCollectors, parseRivalAds, createPittol, getReport, initPittol, orderGroup, periodFor, saveActiveAds, saveRange, trafficChannel } from "./pittol.mjs";
+import { campaignName, createCollectors, parseMoney, parseRivalAds, createPittol, getReport, initPittol, orderGroup, periodFor, saveActiveAds, saveRange, trafficChannel } from "./pittol.mjs";
 
 const NOW = Date.UTC(2026, 11, 17, 15); // 17/12/2026, 12h em Brasília
 const ENV = {
@@ -397,4 +397,59 @@ test("a senha da Pittol não abre o /admin, nem o contrário", async () => {
   assert.equal(await open("admin/stats", client.replace("ha_pittol", "ha_admin")), 401);
   assert.equal((await fetch(`${base}/pittol/refresh`, { method: "POST" })).status, 401);
   server.close();
+});
+
+test("saldo: lê o valor nos dois formatos do Meta", () => {
+  assert.equal(parseMoney("Saldo disponível (R$1.234,56 BRL)"), 1234.56);
+  assert.equal(parseMoney("Available balance (R$1,234.56 BRL)"), 1234.56);
+  assert.equal(parseMoney("Saldo disponível (R$ 1.234 BRL)"), 1234);
+  assert.equal(parseMoney("Saldo disponível (R$0,00 BRL)"), 0);
+  assert.equal(parseMoney("Visa"), null);
+});
+
+test("saldo: usa o orçamento vigente do Google e separa pré-pago, limite e cartão no Meta", async () => {
+  let budgets = [];
+  let account = {};
+  const fetcher = async (url) => {
+    const body = url.includes("oauth2") ? { access_token: "a", expires_in: 3600 } : url.includes("googleads") ? [{ results: budgets.map((accountBudget) => ({ accountBudget })) }] : account;
+    return { ok: true, status: 200, json: async () => body };
+  };
+  const { balance } = createCollectors({ PITTOL_GOOGLE_ADS_CUSTOMER_ID: "1", PITTOL_META_ACCOUNT_ID: "2" }, { fetcher, retryDelay: 0 });
+  const old = { adjustedSpendingLimitType: "INFINITE", amountServedMicros: "9", approvedStartDateTime: "2018-01-01 00:00:00", approvedEndDateTime: "2023-01-01 00:00:00" };
+  const live = { adjustedSpendingLimitMicros: "5000000000", amountServedMicros: "4250500000", approvedStartDateTime: "2023-01-01 00:00:00" };
+  budgets = [old, live];
+  assert.deepEqual(await balance("google", NOW), { kind: "balance", amount: 749.5 });
+  budgets = [{ ...old, approvedEndDateTime: undefined }];
+  assert.deepEqual(await balance("google", NOW), { kind: "none", amount: null });
+
+  account = { is_prepay_account: true, funding_source_details: { type: 20, display_string: "Saldo disponível (R$1.500,00 BRL)" }, spend_cap: "0" };
+  assert.deepEqual(await balance("meta"), { kind: "balance", amount: 1500 });
+  account = { is_prepay_account: true };
+  await assert.rejects(balance("meta"), /não informou o saldo/);
+  account = { is_prepay_account: false, funding_source_details: { type: 1, display_string: "VISA *1234" }, spend_cap: "100000", amount_spent: "25000" };
+  assert.deepEqual(await balance("meta"), { kind: "limit", amount: 750 });
+  account = { ...account, spend_cap: "0" };
+  assert.deepEqual(await balance("meta"), { kind: "none", amount: null });
+});
+
+test("saldo: média dos últimos 7 dias em qualquer período, e uma falha mantém o último valor", async () => {
+  const db = openDb(":memory:");
+  let broken = false;
+  const collectors = {
+    activeAds: async () => [],
+    creatives: async () => [],
+    meta: async (from, to) => (to === "2026-12-16" ? [{ date: to, id: "1", name: "C", cost: 700, impressions: 1, clicks: 1, conversions: 0, value: 0 }] : []),
+    async balance() {
+      if (broken) throw new Error("fora do ar");
+      return { kind: "balance", amount: 300 };
+    },
+  };
+  const service = createPittol({ db, env: { PITTOL_META_ACCOUNT_ID: "1", PITTOL_META_TOKEN: "t" }, collectors, clock: () => NOW, log: quiet });
+  assert.deepEqual(service.report("7").balances, []);
+  await service.sync();
+  assert.deepEqual(service.report("90").balances, [{ channel: "meta", kind: "balance", amount: 300, checked: NOW, error: null, daily: 100 }]);
+  broken = true;
+  await service.sync();
+  const [{ amount, error }] = service.report("1").balances;
+  assert.deepEqual([amount, error], [300, "fora do ar"]);
 });
