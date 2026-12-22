@@ -60,19 +60,16 @@ const Account = ({ balance }: { balance: Balance }) => {
               "Faltam dados de gasto para estimar a duração"
             )}
           </p>
-          {missing !== null && (
-            <p className="mt-1 text-sm">
-              {missing > 0 ? (
-                <>
-                  Para durar até {date(monthEnd(checked) - 1)}, {kind === "limit" ? "aumente o limite em" : "adicione"} <strong>{money(missing)}</strong>
-                </>
-              ) : (
-                `Já cobre o gasto até ${date(monthEnd(checked) - 1)}`
-              )}
-            </p>
-          )}
           {daily !== null && daily > 0 && <p className="mt-1 text-xs text-muted-foreground">Gasto médio de {cents(daily)} por dia</p>}
           <p className="mt-1 text-xs text-muted-foreground">Saldo de {moment(checked)}</p>
+          {missing !== null && (
+            <div className="mt-3 border-t border-border/70 pt-3">
+              <p className="text-sm text-muted-foreground">
+                {missing > 0 ? `${kind === "limit" ? "Aumentar o limite" : "Adicionar"} para durar até ${date(monthEnd(checked) - 1)}` : "Verba até o fim do mês"}
+              </p>
+              <p className="mt-1 text-xl font-semibold">{missing > 0 ? money(missing) : `Já cobre até ${date(monthEnd(checked) - 1)}`}</p>
+            </div>
+          )}
         </>
       )}
       {kind === "none" && <p className="mt-2 text-sm text-muted-foreground">Conta cobrada depois do gasto, sem saldo nem limite definido.</p>}
@@ -87,26 +84,17 @@ const Account = ({ balance }: { balance: Balance }) => {
   );
 };
 
-const BalancesPanel = ({ balances }: { balances: Balance[] }) => {
-  // O total só soma dinheiro a depositar: limite de gastos se aumenta sem pagar nada na hora.
-  const deposits = balances.filter((b) => b.kind === "balance").map((b) => missingBudget(b) ?? 0).filter((n) => n > 0);
-  return (
-    <Panel
-      title="Saldo das contas de anúncios"
-      hint="Conferido de hora em hora. A duração é aproximada: usa o gasto médio dos últimos 7 dias, sem depender do período escolhido. A verba até o fim do mês segue o mesmo gasto e não inclui impostos ou taxas da recarga."
-    >
-      <ul className="grid gap-3 sm:grid-cols-2">
-        {balances.map((b) => (
-          <Account key={b.channel} balance={b} />
-        ))}
-      </ul>
-      {deposits.length > 1 && (
-        <p className="mt-4 text-sm">
-          Nas duas contas, faltam <strong>{money(deposits.reduce((a, b) => a + b, 0))}</strong> para chegar ao fim do mês.
-        </p>
-      )}
-    </Panel>
-  );
-};
+const BalancesPanel = ({ balances }: { balances: Balance[] }) => (
+  <Panel
+    title="Saldo das contas de anúncios"
+    hint="Conferido de hora em hora. A duração é aproximada: usa o gasto médio dos últimos 7 dias, sem depender do período escolhido. A verba até o fim do mês segue o mesmo gasto e não inclui impostos ou taxas da recarga."
+  >
+    <ul className="grid gap-3 sm:grid-cols-2">
+      {balances.map((b) => (
+        <Account key={b.channel} balance={b} />
+      ))}
+    </ul>
+  </Panel>
+);
 
 export default BalancesPanel;
